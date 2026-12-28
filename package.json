@@ -1,0 +1,31 @@
+{
+  "name": "healthy-food-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SaviMane - Healthy Food Subscription & Delivery Platform (JavaScript only)",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "customer:start": "npm run start --workspace=apps/customer-app",
+    "customer:ios": "npm run ios --workspace=apps/customer-app",
+    "customer:android": "npm run android --workspace=apps/customer-app",
+    "customer:web": "npm run web --workspace=apps/customer-app",
+    "customer:test": "npm run test --workspace=apps/customer-app",
+    "customer:test:ui": "npm run test:ui --workspace=apps/customer-app",
+    "customer:test:ui:auth": "npm run test:ui:auth --workspace=apps/customer-app",
+    "customer:test:ui:auth:unconfigured": "npm run test:ui:auth:unconfigured --workspace=apps/customer-app",
+    "customer:test:ui:auth:emulator": "npm run test:ui:auth:emulator --workspace=apps/customer-app",
+    "customer:doctor": "npm run doctor --workspace=apps/customer-app",
+    "firebase:setup": "node scripts/firebase-setup.js",
+    "firebase:emulator": "firebase emulators:start --only auth --project demo-savimane",
+    "firebase:verify-auth": "node scripts/verify-firebase-auth.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "firebase-tools": "^16.0.1"
+  }
+}

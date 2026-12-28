@@ -1,0 +1,24 @@
+node_modules/
+dist/
+build/
+.expo/
+.env
+.env.*
+!.env.example
+
+# Firebase local config & emulator files
+google-services.json
+GoogleService-Info.plist
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+.firebase-test/
+*.log
+.DS_Store
+coverage/
+web-build/
+preview/
+apps/customer-app/dist-preview/
+.data/
+*.tsbuildinfo
