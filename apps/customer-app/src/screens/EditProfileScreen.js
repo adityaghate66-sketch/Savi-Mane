@@ -18,6 +18,8 @@ import { useUserStore } from '../store/useUserStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { updateDisplayName } from '../services/auth/authService';
 import { mapFirebaseAuthError } from '../utils/authHelpers';
+import { isBackendEnabled } from '../config/apiConfig';
+import * as accountService from '../services/accountService';
 import ScreenHeader from '../components/ScreenHeader';
 import { colors } from '../theme/colors';
 
@@ -37,6 +39,8 @@ export default function EditProfileScreen({ navigation }) {
   const isGoogleAccount = Boolean(
     user && user.providers && user.providers.includes('google.com')
   );
+  const backendEnabled = isBackendEnabled();
+  const cloudProfile = isAuthenticated && backendEnabled;
 
   const [name, setName] = useState(profile?.name || '');
   const [email, setEmail] = useState(profile?.email || '');
@@ -80,15 +84,33 @@ export default function EditProfileScreen({ navigation }) {
         updateUserDisplayNameLocal(cleanName);
       }
 
-      updateProfile({
-        name: cleanName,
-        email: email.trim(),
-        phone: phoneIsVerified ? user.phoneNumber : phone.trim(),
-      });
+      if (cloudProfile) {
+        const patch = { displayName: cleanName };
+        if (!isGoogleAccount) patch.email = email.trim();
+        const updated = await accountService.updateProfile(patch);
+        updateProfile({
+          name: updated?.name || updated?.displayName || cleanName,
+          email: updated?.email ?? (isGoogleAccount ? profile?.email || '' : email.trim()),
+          phone: phoneIsVerified ? user.phoneNumber : profile?.phone || '',
+        });
+      } else {
+        updateProfile({
+          name: cleanName,
+          email: email.trim(),
+          phone: phoneIsVerified ? user.phoneNumber : phone.trim(),
+        });
+      }
       setSaved(true);
     } catch (error) {
-      const mapped = mapFirebaseAuthError(error);
-      setServerError(mapped.message);
+      if (error?.code && String(error.code).startsWith('auth/')) {
+        const mapped = mapFirebaseAuthError(error);
+        setServerError(mapped.message);
+      } else {
+        setServerError(
+          error?.message ||
+            'Could not save your profile changes. Please try again.'
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -107,9 +129,11 @@ export default function EditProfileScreen({ navigation }) {
       <ScreenHeader
         title="Edit Profile"
         subtitle={
-          isAuthenticated
-            ? 'Name updates your Firebase profile'
-            : 'Guest edits are saved on this device'
+          cloudProfile
+            ? 'Updates your Firebase profile and SaviMane account'
+            : isAuthenticated
+              ? 'Name updates your Firebase profile'
+              : 'Guest edits are saved on this device'
         }
       />
       <ScrollView
@@ -274,9 +298,11 @@ export default function EditProfileScreen({ navigation }) {
               </Text>
             </View>
             <Text className="text-xs text-green-900/80 mt-1.5 leading-4">
-              {isAuthenticated
-                ? 'Your name is updated on Firebase Auth and saved locally. Cloud database sync for addresses and preferences arrives in Stage 3.'
-                : 'Changes are stored in AsyncStorage on this device. Log in to attach a verified Firebase account.'}
+              {cloudProfile
+                ? 'Your name and email are updated on Firebase Auth and saved to your SaviMane account.'
+                : isAuthenticated
+                  ? 'Your name is updated on Firebase Auth and saved locally. Set EXPO_PUBLIC_API_BASE_URL to sync profile changes to the cloud database.'
+                  : 'Changes are stored in AsyncStorage on this device. Log in to attach a verified Firebase account.'}
             </Text>
             <Pressable
               testID="profile-saved-done"
@@ -293,10 +319,9 @@ export default function EditProfileScreen({ navigation }) {
 
         <View className="bg-amber-50 rounded-2xl p-4 mt-4 border border-amber-200">
           <Text className="text-xs text-amber-900 leading-4">
-            Honest scope note: Firebase Authentication verifies your identity
-            and stores your login phone, email and display name. Your delivery
-            addresses, favorites and preferences still live on this device until
-            our backend database sync is built in Stage 3.
+            {cloudProfile
+              ? 'Firebase Authentication verifies your identity, and your name and email are synced to your SaviMane account. Delivery addresses, favorites and food preferences are managed from Home and Profile.'
+              : 'Firebase Authentication verifies your identity and stores your login phone, email and display name. Your delivery addresses, favorites and preferences stay on this device until EXPO_PUBLIC_API_BASE_URL connects the SaviMane backend.'}
           </Text>
         </View>
       </ScrollView>

@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "SaviMane Delivery",
+    "slug": "savimane-delivery",
+    "scheme": "savimane-delivery",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F9FAF7",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.savimane.delivery"
+    },
+    "android": {
+      "package": "com.savimane.delivery",
+      "permissions": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow SaviMane Delivery to share your live delivery location with the customer tracking view."
+        }
+      ]
+    ]
+  }
+}

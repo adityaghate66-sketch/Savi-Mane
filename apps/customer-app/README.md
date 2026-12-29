@@ -1,15 +1,70 @@
-# SaviMane Customer App (Stage 2 — Real Firebase Authentication)
+# SaviMane Customer App (Stages 1–8)
 
-The customer-facing mobile app for **SaviMane**, a healthy food subscription and delivery platform.
+The customer-facing mobile/web app for **SaviMane**, a healthy food subscription and delivery platform.
 
 Built with:
 - **Expo SDK 58** + **React Native 0.88** + **React 19.3** (web, Android, iOS)
-- **JavaScript only** — `.js` and `.jsx` files. No `.ts` / `.tsx`, no `tsc`.
+- **JavaScript only** — `.js` and `.jsx` files. No `.ts` / `.tsx`, no `tsc` (NativeWind TypeScript generation is disabled in `metro.config.js`).
 - **React Navigation 7** — native stack + bottom tabs + deep-link URL mapping (not Expo Router)
 - **Zustand 5** (with `persist` + **AsyncStorage**) — saved client state on the device
 - **TanStack Query 5** — async data fetching, caching, loading and error states
 - **NativeWind 4** (Tailwind CSS for React Native) + shared colours in `src/theme/colors.js`
 - **Firebase Authentication** — `firebase` JS SDK on web; `@react-native-firebase/app` + `@react-native-firebase/auth` + `@react-native-google-signin/google-signin` on native
+- **Socket.IO client** — realtime order/tracking updates when the backend is enabled
+
+---
+
+## 0. Live backend mode vs honest guest/sample mode (Stages 3–8)
+
+`EXPO_PUBLIC_API_BASE_URL` turns on **live mode** (`src/config/apiConfig.js` → `isBackendEnabled()`):
+
+```dotenv
+# apps/customer-app/.env (or inline env when starting Expo)
+EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://127.0.0.1:9099   # local emulator only
+EXPO_PUBLIC_API_BASE_URL=http://127.0.0.1:4000/api
+EXPO_PUBLIC_SOCKET_URL=http://127.0.0.1:4000                   # optional; defaults to API origin
+```
+
+When `EXPO_PUBLIC_API_BASE_URL` is set, the app calls the real Express/PostgreSQL backend (user must be signed in for account/subscription/order/payment/notification routes):
+- catalog (`/api/menu/daily`, `/api/food/:id`, `/api/plans`), profile bootstrap/sync, addresses CRUD, favorites, support tickets, reviews
+- subscriptions (`PENDING` creation, list, cancel, renew), Razorpay checkout order + verification, orders + live tracking, payments history, notifications + mark-read, Socket.IO order rooms
+- **Checkout is honest:** the server creates a `PENDING` subscription then calls `POST /api/payments/create-order`. Without Razorpay keys the backend returns `503 PAYMENT_NOT_CONFIGURED`; the UI reports “not configured … nothing was charged” and the subscription stays `PENDING`. On native builds Razorpay Web Checkout is unavailable and reports that honestly. No payment is ever faked.
+
+When `EXPO_PUBLIC_API_BASE_URL` is **not** set:
+- the app keeps the complete Stage 1 guest/sample catalog and local sample status cards, the Stage 2 Firebase auth flows, local-only favorites/addresses/support note (`SAVED_ON_DEVICE`), and honest messages that live orders/payments require the backend. Existing guest UI tests still pass.
+
+### Screens added in Stages 3–8
+
+| Screen | Route / Deep link | What it does |
+| --- | --- | --- |
+| **Subscriptions** | `/subscriptions` | Server subscriptions with status badges (`PENDING`, `ACTIVE`, …), plan/date/price/meals, pull-to-refresh, honest empty/auth/backend-off states |
+| **Orders** | `/orders` | Server order list with status badges, items/address/date/amount, navigates to order detail |
+| **Order Detail** | `/orders/:orderId` | Status + 5-step progress, item/total snapshot, immutable delivery-address snapshot, tracking timeline, joins Socket.IO `order:<id>` room and refetches on `order:status` / `tracking:update`, pull-to-refresh, delivered-order rating form (taste, food quality, packaging, delivery experience + comment) |
+| **Payments** | `/payments` | Server payment history: status badges, amount, method, Razorpay order/payment IDs, timestamps |
+| **Notifications** | `/notifications` | Unread count, per-item tap mark-read, mark-all-read, loading/error/empty states |
+| **Addresses** | `/addresses` | Address CRUD + default/selected address, synced to backend when signed in (falls back to local sample addresses when backend disabled) |
+
+Existing screens also gained live behavior: Home uses real daily menu/active plan/live tracker/rooms; Profile shows synced account data/favorites; Support submits server tickets; Plan Detail starts real subscription + checkout flow; Food Detail loads server reviews/favorites.
+
+### Services & hooks added for live mode
+
+```text
+src/config/apiConfig.js          # API_BASE_URL, isBackendEnabled(), resolveRealtimeBaseUrl()
+src/services/apiClient.js        # authenticated fetch with fresh Firebase ID token + ApiError codes
+src/services/accountService.js   # /api/me bootstrap/profile/addresses/favorites/support/fcm
+src/services/subscriptionService.js, checkoutService.js, paymentService.js, razorpayCheckout.js
+src/services/orderService.js, reviewService.js, notificationService.js, socketService.js
+src/hooks/useAccountQueries.js, useAccountSync.js, useSubscriptionQueries.js, useSocket.js, useFcmToken.js
+src/utils/addressValidation.js, orderStatus.js
+```
+
+`useFcmToken()` honestly reports push delivery `unavailable` in this build (no native Firebase Messaging token is invented); in-app notifications still persist and sync via PostgreSQL.
+
+Run the live-backend browser E2E test (needs Postgres + Auth Emulator + backend on 4000 **without** Razorpay keys + Expo web on 8081 started with `EXPO_PUBLIC_API_BASE_URL`; see root README):
+
+```bash
+npm run test:ui:stage3   # 18 checks pass
+```
 
 ---
 
@@ -37,7 +92,8 @@ A real Firebase `onAuthStateChanged` listener drives `useAuthStore`, persists th
 | **Plan Detail** (modal) | `/plan/:planId` | Meal breakdown, diet/cuisine badges, nutrition summary, delivery windows, honest Stage 4 checkout note + real login button for guests |
 | **Profile** | `Main` → `ProfileTab` → `/profile` | `GUEST` vs `SIGNED IN` status pill, `Signed in with Phone OTP` / `Signed in with Google` provider badge, real Firebase UID & session card, logout with confirmation, guest login prompt, favourites (always filtered by active preference), saved addresses, notification toggle, Edit Profile & Support links |
 | **Edit Profile** | `/edit-profile` | Name (updates real Firebase `displayName` when signed in), email (read-only for Google accounts), phone (read-only + `OTP VERIFIED` badge for phone accounts), validation, honest local-only guest save |
-| **Support** | `/support` | FAQ accordion, sample helpline & placeholder email, contact form that explicitly saves a ticket **on this device only** (`SAVED_ON_DEVICE`) |
+| **Support** | `/support` | FAQ accordion, helpline, contact form; saves a server ticket when live backend is enabled, otherwise honestly saves **on this device only** (`SAVED_ON_DEVICE`) |
+| **Subscriptions / Orders / Order Detail / Payments / Notifications / Addresses** | `/subscriptions`, `/orders`, `/orders/:orderId`, `/payments`, `/notifications`, `/addresses` | Live backend screens described in section 0 above |
 
 ### The dietary-safety rule (never broken)
 
@@ -55,13 +111,14 @@ Rules enforced everywhere:
 - When you change diet or cuisine, TanStack Query's cache key changes (`['daily-menu', offset, foodPreference, cuisine]`) and `keepPreviousData` is deliberately **not** used — stale incompatible dishes never flash on screen.
 - Deep links (e.g. `/food/<chicken-dish-id>` while in VEG mode, or `/plan/<veg-plan-id>` while in NON-VEG) hit a **mismatch gate**: details are hidden until you explicitly tap the switch button.
 
-### Real vs configured vs future stages (no fake backends)
+### Real vs configured vs credential-dependent (no fake backends)
 
-| What is real right now | What needs YOUR Firebase config to go live | What arrives later |
+| What is real right now | What needs YOUR config/credentials to go live | Honest fallback when absent |
 | --- | --- | --- |
-| Firebase Auth SDK integration, E.164 phone validation, OTP verification flow, JWT session persistence, logout, Firebase `displayName` update, error mapping, guest privacy | Live SMS delivery, real Google OAuth accounts, native Android/iOS builds (need your Firebase project keys + `google-services.json` / `GoogleService-Info.plist` + SHA fingerprints) | Stage 3: Express + database sync for addresses, favorites, preferences, support tickets |
-| All 4 diet/cuisine combinations, menus, plans, dietary-safety gates, local favorites & addresses (AsyncStorage) | — | Stage 4: real plan checkout with server-verified Razorpay orders & signatures |
-| Sample subscription/delivery tracker, local-only support tickets | — | Stage 7: live delivery tracking with Socket.IO |
+| Firebase Auth SDK integration, E.164 phone validation, OTP verification flow, JWT session persistence, logout, Firebase `displayName` update, error mapping, guest privacy | Live SMS/Google accounts + native builds (Firebase project keys, `google-services.json` / `GoogleService-Info.plist`, SHA fingerprints) | Emulator mode works locally; `NOT SET UP` with disabled sign-in if no config |
+| All 4 diet/cuisine combinations, menus/plans (sample + live backend catalog), dietary-safety gates, favorites & addresses (local or synced), support tickets (local or server) | `EXPO_PUBLIC_API_BASE_URL` + running backend/Postgres/Firebase emulator or live project | Guest/sample local mode preserved |
+| Live subscriptions, Razorpay checkout, orders/tracking, payments, notifications, Socket.IO rooms, order ratings, food reviews | Backend Razorpay keys + webhook secret for real payments; live Firebase for production auth | Subscription stays `PENDING`, checkout shows honest 503 “nothing was charged”; native shows web-only checkout message; push UI reports unavailable |
+| Server-created orders, delivery tracking timeline, in-app notifications | Admin/delivery flow + live backend (or DB fixtures in E2E test) | Sample tracker in guest/sample mode |
 
 ---
 
@@ -159,8 +216,9 @@ apps/customer-app/
 ├── AGENTS.md                   # Project rules for AI assistants (JS only, React Navigation, etc.)
 ├── assets/                     # Icons + bundled food photography
 ├── scripts/
-│   ├── ui-smoke-test.js        # Stage 1 guest browser UI regression (57 assertions)
-│   └── stage2-auth-ui-test.js  # Stage 2 auth browser test (--mode=unconfigured / --mode=emulator)
+│   ├── ui-smoke-test.js           # Stage 1 guest browser UI regression (57 assertions)
+│   ├── stage2-auth-ui-test.js     # Stage 2 auth browser test (--mode=unconfigured / --mode=emulator)
+│   └── stage3-backend-ui-test.js  # Stage 3+ live backend browser E2E (18 checks)
 └── src/
     ├── __tests__/
     │   ├── stage1.test.js      # 7 Stage 1 pure unit tests
@@ -172,23 +230,31 @@ apps/customer-app/
     │   ├── StateViews.jsx, SectionHeader.jsx, ScreenHeader.jsx
     │   └── DeliveryTracker.jsx, PlanCard.jsx
     ├── config/
-    │   └── authConfig.js       # Reads EXPO_PUBLIC_* + Constants.expoConfig.extra.firebase -> {mode, firebaseOptions, ...}
+    │   ├── authConfig.js       # Reads EXPO_PUBLIC_* + Constants.expoConfig.extra.firebase -> {mode, firebaseOptions, ...}
+    │   └── apiConfig.js        # EXPO_PUBLIC_API_BASE_URL/SOCKET_URL -> live backend toggle
     ├── data/                   # Pure CommonJS sample data (Metro + node --test)
     │   ├── foodItems.js, images.js, menuSchedule.js, plans.js, sampleProfile.js
     ├── hooks/
-    │   └── useMenuQueries.js, usePlanQueries.js
+    │   ├── useMenuQueries.js, usePlanQueries.js
+    │   └── useAccountQueries.js, useAccountSync.js, useSubscriptionQueries.js, useSocket.js, useFcmToken.js
     ├── navigation/
-    │   ├── AppNavigator.js     # Root native stack: Splash, Login, OtpVerification, Main, FoodDetail, PlanDetail, EditProfile, Support
+    │   ├── AppNavigator.js     # Root native stack: Splash, Login, OtpVerification, Main, FoodDetail, PlanDetail,
+    │   │                       # EditProfile, Subscriptions, Orders, OrderDetail, Payments, Notifications, Addresses, Support
     │   ├── MainTabNavigator.js # Bottom tabs: HomeTab, MenuTab, PlansTab, ProfileTab
     │   ├── linking.js          # Deep-link path -> screen mapping (web origin + savimane://)
     │   └── (authNavigation.js is in src/utils/)
-    ├── screens/                # 11 full screens (.js)
+    ├── screens/                # 17 full screens (.js)
     │   ├── SplashScreen.js, LoginScreen.js, OtpVerificationScreen.js
     │   ├── HomeScreen.js, MenuScreen.js, PlansScreen.js
     │   ├── FoodDetailScreen.js, PlanDetailScreen.js
-    │   └── ProfileScreen.js, EditProfileScreen.js, SupportScreen.js
+    │   ├── ProfileScreen.js, EditProfileScreen.js, SupportScreen.js
+    │   └── AddressesScreen.js, SubscriptionsScreen.js, OrdersScreen.js, OrderDetailScreen.js,
+    │       PaymentsScreen.js, NotificationsScreen.js
     ├── services/
-    │   ├── menuService.js, planService.js      # Stage 1 sample-data services
+    │   ├── menuService.js, planService.js      # catalog services (backend when enabled, sample otherwise)
+    │   ├── apiClient.js, accountService.js, accountSync.js, subscriptionService.js, checkoutService.js
+    │   ├── paymentService.js, razorpayCheckout.js, orderService.js, reviewService.js
+    │   ├── notificationService.js, socketService.js
     │   └── auth/
     │       ├── authService.web.js              # Firebase Web SDK (Phone OTP + Google popup)
     │       ├── authService.native.js           # RNFB v27 modular SDK + Google Sign-In v17 native
@@ -201,6 +267,7 @@ apps/customer-app/
     ├── theme/colors.js
     └── utils/
         ├── menuFilters.js
+        ├── addressValidation.js, orderStatus.js
         ├── authHelpers.js         # Pure CJS: resolveAuthConfig, buildE164FromLocalInput, mapFirebaseAuthError, JWT/code helpers
         └── authNavigation.js      # resetToPostLogin (honors returnTo tab)
 ```
@@ -273,7 +340,7 @@ Runs `node --test src/__tests__/*.test.js` → **25 tests pass** (7 Stage 1 + 18
 ### 2) Expo health checks
 ```bash
 npx expo install --check    # Dependencies are up to date
-npx expo-doctor             # 20/20 checks passed
+npm run doctor              # expo-doctor -> 20/20 checks passed (no TS files generated)
 ```
 
 ### 3) Automated browser UI tests (macOS + Chrome)
@@ -293,7 +360,13 @@ npm run test:ui:auth:unconfigured
 # First: npm run firebase:emulator; node ../../scripts/firebase-setup.js --emulator --yes; restart Expo --clear
 npm run test:ui:auth:emulator
 
-# Root shortcuts also exist: npm run customer:test:ui:auth:unconfigured / :emulator
+# Stage 3+ live backend E2E (18 checks)
+# Requires: Postgres on 5433 + migrations/seed, Firebase Auth Emulator on 9099,
+# backend on 4000 WITHOUT Razorpay keys, Expo web on 8081 started with
+# EXPO_PUBLIC_API_BASE_URL=http://127.0.0.1:4000/api (e.g. inline env).
+npm run test:ui:stage3
+
+# Root shortcuts also exist: npm run customer:test:ui:auth:unconfigured / :emulator / :stage3
 ```
 
 What the emulator auth test actually proves (not mocked):
@@ -343,4 +416,5 @@ npm run firebase:verify-auth
 3. **Change auth error wording:** `mapFirebaseAuthError` in `src/utils/authHelpers.js` (add a unit test in `src/__tests__/stage2-auth.test.js`).
 4. **Change login UI or add a provider:** `src/screens/LoginScreen.js`, `src/services/auth/authService.web.js`, `src/services/auth/authService.native.js`.
 5. **Change post-login destination:** `getPostLoginTabName` in `src/utils/authHelpers.js` and `resetToPostLogin` in `src/utils/authNavigation.js`.
-6. **Prepare for Stage 3 backend:** `src/services/menuService.js` and `src/services/planService.js` are the boundary where sample data becomes `fetch(...)`; auth's `idToken` from `useAuthStore` will be sent as a Bearer token to your Express API.
+6. **Extend live backend calls:** `src/config/apiConfig.js` toggles live mode; `src/services/apiClient.js` attaches the fresh Firebase ID token; add endpoints in `src/services/*` and TanStack Query hooks in `src/hooks/*`. Update the corresponding integration/E2E tests.
+7. **Add a live screen:** create `src/screens/YourScreen.js`, register it in `src/navigation/AppNavigator.js`, add a deep link in `src/navigation/linking.js`, and cover it in `scripts/stage3-backend-ui-test.js` if it talks to the backend.

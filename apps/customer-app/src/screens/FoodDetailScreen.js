@@ -1,10 +1,25 @@
-import React from 'react';
-import { View, Text, ScrollView, Pressable } from 'react-native';
+import React, { useState } from 'react';
+import {
+  View,
+  Text,
+  ScrollView,
+  Pressable,
+  TextInput,
+  ActivityIndicator,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { MEAL_TITLES, cuisineLabels } from '../data/menuSchedule';
 import { usePreferenceStore } from '../store/usePreferenceStore';
 import { useUserStore } from '../store/useUserStore';
+import { useAuthStore } from '../store/useAuthStore';
+import { isBackendEnabled } from '../config/apiConfig';
 import { useFoodItem, useRelatedFoodItems } from '../hooks/useMenuQueries';
+import {
+  useReviews,
+  useCreateReview,
+  useToggleFavorite,
+} from '../hooks/useAccountQueries';
+import { formatDateTime } from '../utils/orderStatus';
 import {
   matchesPreference,
   filterFoodItems,
@@ -30,10 +45,78 @@ export default function FoodDetailScreen({ navigation, route }) {
   const setCuisine = usePreferenceStore((state) => state.setCuisine);
 
   const favorites = useUserStore((state) => state.favorites);
-  const toggleFavorite = useUserStore((state) => state.toggleFavorite);
+  const toggleFavoriteLocal = useUserStore((state) => state.toggleFavorite);
+  const isAuthenticated = useAuthStore(
+    (state) => state.status === 'authenticated'
+  );
+  const backendEnabled = isBackendEnabled();
 
   const { data: item, isLoading, isError, error, refetch } = useFoodItem(foodId);
   const { data: relatedItems } = useRelatedFoodItems(foodId);
+
+  const reviewsQuery = useReviews(foodId, {
+    enabled: backendEnabled && Boolean(foodId),
+  });
+  const createReviewMutation = useCreateReview();
+  const toggleFavoriteMutation = useToggleFavorite();
+
+  const [favoriteError, setFavoriteError] = useState('');
+  const [reviewRating, setReviewRating] = useState(0);
+  const [reviewTitle, setReviewTitle] = useState('');
+  const [reviewBody, setReviewBody] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [reviewSuccess, setReviewSuccess] = useState('');
+
+  const handleToggleFavorite = () => {
+    if (!item) return;
+    setFavoriteError('');
+    const currentlyFavorite = favorites.includes(item.id);
+    if (isAuthenticated && backendEnabled) {
+      toggleFavoriteMutation.mutate(
+        { foodId: item.id, isFavorite: currentlyFavorite },
+        {
+          onError: (err) =>
+            setFavoriteError(
+              err?.message ||
+                'Could not update your favorites. Please try again.'
+            ),
+        }
+      );
+    } else {
+      toggleFavoriteLocal(item.id);
+    }
+  };
+
+  const handleSubmitReview = async () => {
+    if (!item || createReviewMutation.isPending) return;
+    setReviewError('');
+    setReviewSuccess('');
+    if (!Number.isInteger(reviewRating) || reviewRating < 1 || reviewRating > 5) {
+      setReviewError('Choose a star rating from 1 to 5.');
+      return;
+    }
+    const cleanBody = reviewBody.trim();
+    if (cleanBody.length < 2) {
+      setReviewError('Please write at least 2 characters about this dish.');
+      return;
+    }
+    try {
+      await createReviewMutation.mutateAsync({
+        foodItemId: item.id,
+        rating: reviewRating,
+        title: reviewTitle.trim(),
+        body: cleanBody,
+      });
+      setReviewRating(0);
+      setReviewTitle('');
+      setReviewBody('');
+      setReviewSuccess('Thanks! Your review was posted.');
+    } catch (err) {
+      setReviewError(
+        err?.message || 'Could not post your review. Please try again.'
+      );
+    }
+  };
 
   if (!foodId) {
     return (
@@ -136,6 +219,9 @@ export default function FoodDetailScreen({ navigation, route }) {
   }
 
   const isFavorite = favorites.includes(item.id);
+  const favoriteBusy =
+    isAuthenticated && backendEnabled && toggleFavoriteMutation.isPending;
+  const reviews = reviewsQuery.data || [];
   const safeRelated = filterFoodItems(
     relatedItems || [],
     foodPreference,
@@ -152,18 +238,23 @@ export default function FoodDetailScreen({ navigation, route }) {
             testID="favorite-button"
             accessibilityRole="button"
             accessibilityLabel={isFavorite ? 'Remove from favorites' : 'Save to favorites'}
-            onPress={() => toggleFavorite(item.id)}
+            disabled={favoriteBusy}
+            onPress={handleToggleFavorite}
             className={`w-10 h-10 rounded-full items-center justify-center border ${
               isFavorite
                 ? 'bg-red-50 border-red-200'
                 : 'bg-white border-stone-200'
             }`}
           >
-            <Ionicons
-              name={isFavorite ? 'heart' : 'heart-outline'}
-              size={21}
-              color={isFavorite ? '#DC2626' : colors.primary}
-            />
+            {favoriteBusy ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Ionicons
+                name={isFavorite ? 'heart' : 'heart-outline'}
+                size={21}
+                color={isFavorite ? '#DC2626' : colors.primary}
+              />
+            )}
           </Pressable>
         }
       />
@@ -173,6 +264,13 @@ export default function FoodDetailScreen({ navigation, route }) {
         contentContainerStyle={{ paddingBottom: 40 }}
       >
         <View testID="food-detail-content">
+          {favoriteError ? (
+            <View className="mx-4 mt-3 bg-red-50 border border-red-200 rounded-2xl p-3">
+              <Text testID="favorite-error" className="text-xs text-red-700">
+                {favoriteError}
+              </Text>
+            </View>
+          ) : null}
           <View>
             <FoodImage
               imageKey={item.imageKey}
@@ -358,6 +456,192 @@ export default function FoodDetailScreen({ navigation, route }) {
                 kitchens that handle dairy, gluten, nuts and soy.
               </Text>
             </View>
+
+            {/* Real customer reviews (backend mode) */}
+            {backendEnabled ? (
+              <View testID="reviews-section" className="mt-6">
+                <Text className="text-base font-extrabold text-stone-900">
+                  Customer reviews
+                </Text>
+                <Text className="text-xs text-stone-500 mt-0.5 mb-3">
+                  {reviews.length > 0
+                    ? `${reviews.length} review${reviews.length === 1 ? '' : 's'} from SaviMane customers`
+                    : 'No reviews yet — be the first to share your experience.'}
+                </Text>
+
+                {isAuthenticated ? (
+                  <View className="bg-white rounded-2xl border border-stone-200 p-3.5">
+                    <Text className="text-xs font-bold text-stone-700">
+                      Rate this dish
+                    </Text>
+                    <View className="flex-row items-center mt-2" style={{ gap: 6 }}>
+                      {[1, 2, 3, 4, 5].map((value) => (
+                        <Pressable
+                          key={value}
+                          testID={`review-star-${value}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${value} star${value === 1 ? '' : 's'}`}
+                          onPress={() => {
+                            setReviewRating(value);
+                            if (reviewError) setReviewError('');
+                          }}
+                          className="p-1"
+                        >
+                          <Ionicons
+                            name={value <= reviewRating ? 'star' : 'star-outline'}
+                            size={26}
+                            color={colors.accent}
+                          />
+                        </Pressable>
+                      ))}
+                    </View>
+                    <TextInput
+                      testID="review-title-input"
+                      value={reviewTitle}
+                      onChangeText={setReviewTitle}
+                      placeholder="Review title (optional)"
+                      placeholderTextColor="#A8A29E"
+                      maxLength={120}
+                      className="bg-stone-50 border border-stone-200 rounded-xl px-3 py-2.5 text-sm text-stone-900 mt-3"
+                    />
+                    <TextInput
+                      testID="review-body-input"
+                      value={reviewBody}
+                      onChangeText={(value) => {
+                        setReviewBody(value);
+                        if (reviewError) setReviewError('');
+                        if (reviewSuccess) setReviewSuccess('');
+                      }}
+                      placeholder="What did you think of this dish?"
+                      placeholderTextColor="#A8A29E"
+                      multiline
+                      numberOfLines={3}
+                      maxLength={2000}
+                      textAlignVertical="top"
+                      className="bg-stone-50 border border-stone-200 rounded-xl px-3 py-2.5 text-sm text-stone-900 mt-2"
+                      style={{ minHeight: 76 }}
+                    />
+                    {reviewError ? (
+                      <Text
+                        testID="review-error"
+                        className="text-xs text-red-600 mt-2"
+                      >
+                        {reviewError}
+                      </Text>
+                    ) : null}
+                    {reviewSuccess ? (
+                      <Text
+                        testID="review-success"
+                        className="text-xs text-green-700 mt-2 font-bold"
+                      >
+                        {reviewSuccess}
+                      </Text>
+                    ) : null}
+                    <Pressable
+                      testID="submit-review-button"
+                      accessibilityRole="button"
+                      disabled={createReviewMutation.isPending}
+                      onPress={handleSubmitReview}
+                      className="mt-3 bg-brand-800 rounded-xl py-2.5 items-center flex-row justify-center"
+                    >
+                      {createReviewMutation.isPending ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : null}
+                      <Text className="text-xs font-bold text-white ml-1">
+                        {createReviewMutation.isPending
+                          ? 'Posting…'
+                          : 'Post review'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    testID="review-login-prompt"
+                    accessibilityRole="button"
+                    onPress={() =>
+                      navigation.navigate('Login', { returnTo: 'HomeTab' })
+                    }
+                    className="bg-white border border-stone-200 rounded-2xl p-3.5 flex-row items-center justify-between"
+                  >
+                    <Text className="text-xs text-stone-600 flex-1 pr-2">
+                      Log in to write a review for this dish.
+                    </Text>
+                    <Text className="text-xs font-bold text-brand-800">
+                      Log in
+                    </Text>
+                  </Pressable>
+                )}
+
+                {reviewsQuery.isLoading ? (
+                  <View className="mt-3 flex-row items-center">
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text className="ml-2 text-xs text-stone-500">
+                      Loading reviews…
+                    </Text>
+                  </View>
+                ) : null}
+
+                {reviewsQuery.isError ? (
+                  <View className="mt-3 bg-red-50 border border-red-200 rounded-2xl p-3">
+                    <Text className="text-xs text-red-700">
+                      {reviewsQuery.error?.message ||
+                        'Could not load reviews right now.'}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => reviewsQuery.refetch()}
+                      className="mt-2 self-start bg-brand-800 rounded-lg px-3 py-1.5"
+                    >
+                      <Text className="text-[11px] font-bold text-white">
+                        Try again
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {reviews.length > 0 ? (
+                  <View className="mt-3" style={{ gap: 10 }}>
+                    {reviews.map((review) => (
+                      <View
+                        key={review.id}
+                        testID={`review-item-${review.id}`}
+                        className="bg-white rounded-2xl border border-stone-200 p-3.5"
+                      >
+                        <View className="flex-row items-center justify-between">
+                          <Text className="text-xs font-extrabold text-stone-900">
+                            {review.userName || 'SaviMane customer'}
+                          </Text>
+                          <Text className="text-[10px] text-stone-500">
+                            {formatDateTime(review.createdAt)}
+                          </Text>
+                        </View>
+                        <View className="mt-1.5">
+                          <Stars rating={review.rating} size={12} />
+                        </View>
+                        {review.title ? (
+                          <Text className="text-sm font-bold text-stone-800 mt-2">
+                            {review.title}
+                          </Text>
+                        ) : null}
+                        <Text className="text-xs text-stone-600 mt-1 leading-5">
+                          {review.body}
+                        </Text>
+                        {review.adminResponse ? (
+                          <View className="mt-2.5 bg-brand-50 rounded-xl p-2.5">
+                            <Text className="text-[11px] font-bold text-brand-900">
+                              SaviMane reply
+                            </Text>
+                            <Text className="text-xs text-brand-900/90 mt-1 leading-4">
+                              {review.adminResponse}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
 
             {/* Related dishes (guaranteed same preference) */}
             {safeRelated.length > 0 ? (

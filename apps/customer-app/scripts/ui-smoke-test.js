@@ -24,6 +24,7 @@ const { plans } = require('../src/data/plans');
 const BASE_URL = process.env.SAVIMANE_WEB_URL || 'http://localhost:8081';
 const PREVIEW_DIR = path.resolve(__dirname, '../../../preview');
 const CHROME_PATH =
+  process.env.SAVIMANE_CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const DEBUG_PORT = Number(process.env.SAVIMANE_CDP_PORT || 9333);
 

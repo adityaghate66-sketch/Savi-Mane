@@ -1,0 +1,10 @@
+{
+  "name": "@savimane/catalog-data",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared starter catalog (84 dishes + 12 plans) used for DB seed and sample-mode fallback",
+  "main": "index.js",
+  "dependencies": {
+    "@savimane/constants": "*"
+  }
+}

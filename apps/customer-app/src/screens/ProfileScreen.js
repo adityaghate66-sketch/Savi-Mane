@@ -14,7 +14,12 @@ import { formatPhoneForDisplay } from '@savimane/validation';
 import { usePreferenceStore } from '../store/usePreferenceStore';
 import { useUserStore } from '../store/useUserStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { queryClient } from '../store/queryClient';
 import { getAuthDisplayDetails } from '../utils/authHelpers';
+import { isBackendEnabled } from '../config/apiConfig';
+import { useAccountSync } from '../hooks/useAccountSync';
+import { useAddressMutations } from '../hooks/useAccountQueries';
+import * as accountService from '../services/accountService';
 import { foodItems } from '../data/foodItems';
 import { filterFoodItems, getCombinationLabel } from '../utils/menuFilters';
 import PreferenceSelector from '../components/PreferenceSelector';
@@ -42,12 +47,20 @@ export default function ProfileScreen({ navigation }) {
   const user = useAuthStore((state) => state.user);
   const signOut = useAuthStore((state) => state.signOut);
   const isAuthenticated = status === 'authenticated' && Boolean(user);
+  const backendEnabled = isBackendEnabled();
+  const live = isAuthenticated && backendEnabled;
+
+  const { cloudSynced, cloudSyncError, retryCloudSync } = useAccountSync();
+  const { selectAddress: selectAddressServer } = useAddressMutations();
 
   const details = getAuthDisplayDetails(user, profile?.name);
 
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  const [addressError, setAddressError] = useState('');
+  const [settingsError, setSettingsError] = useState('');
+  const [settingsBusy, setSettingsBusy] = useState(false);
 
   const allFavoriteItems = foodItems.filter((item) =>
     favorites.includes(item.id)
@@ -67,6 +80,7 @@ export default function ProfileScreen({ navigation }) {
     setIsLoggingOut(true);
     try {
       await signOut();
+      queryClient.clear();
       navigation.reset({
         index: 0,
         routes: [{ name: 'Login' }],
@@ -77,6 +91,41 @@ export default function ProfileScreen({ navigation }) {
           'Could not log out cleanly. Please check your connection and try again.'
       );
       setIsLoggingOut(false);
+    }
+  };
+
+  const handleSelectAddress = async (addressId) => {
+    setAddressError('');
+    if (!live) {
+      selectAddress(addressId);
+      return;
+    }
+    try {
+      await selectAddressServer.mutateAsync(addressId);
+    } catch (err) {
+      setAddressError(
+        err?.message || 'Could not update your selected delivery address.'
+      );
+    }
+  };
+
+  const handleToggleNotifications = async (value) => {
+    setSettingsError('');
+    setNotificationsEnabled(value);
+    if (!live) return;
+    setSettingsBusy(true);
+    try {
+      const updated = await accountService.updateProfile({
+        notificationsEnabled: value,
+      });
+      setNotificationsEnabled(updated?.notificationsEnabled !== false);
+    } catch (err) {
+      setNotificationsEnabled(!value);
+      setSettingsError(
+        err?.message || 'Could not save your notification preference.'
+      );
+    } finally {
+      setSettingsBusy(false);
     }
   };
 
@@ -182,6 +231,74 @@ export default function ProfileScreen({ navigation }) {
             </Pressable>
           </View>
         </View>
+
+        {/* Cloud sync status for authenticated accounts */}
+        {isAuthenticated && backendEnabled ? (
+          <View
+            testID="cloud-sync-status"
+            className={`rounded-2xl p-3.5 mt-3 border ${
+              cloudSyncError
+                ? 'bg-red-50 border-red-200'
+                : cloudSynced
+                  ? 'bg-green-50 border-green-200'
+                  : 'bg-sky-50 border-sky-200'
+            }`}
+          >
+            <View className="flex-row items-center">
+              <Ionicons
+                name={
+                  cloudSyncError
+                    ? 'cloud-offline-outline'
+                    : cloudSynced
+                      ? 'cloud-done-outline'
+                      : 'cloud-upload-outline'
+                }
+                size={18}
+                color={cloudSyncError ? '#DC2626' : colors.primary}
+              />
+              <Text className="ml-2 flex-1 text-xs font-bold text-stone-800">
+                {cloudSyncError
+                  ? 'Cloud sync failed'
+                  : cloudSynced
+                    ? 'Cloud sync active'
+                    : 'Syncing your account…'}
+              </Text>
+            </View>
+            <Text className="text-[11px] text-stone-600 mt-1.5 leading-4">
+              {cloudSyncError
+                ? cloudSyncError
+                : cloudSynced
+                  ? 'Your profile, addresses, favorites and support tickets are saved to your SaviMane account.'
+                  : 'Fetching your saved account details from the SaviMane server.'}
+            </Text>
+            {cloudSyncError ? (
+              <Pressable
+                testID="cloud-sync-retry-button"
+                accessibilityRole="button"
+                onPress={() => retryCloudSync()}
+                className="mt-2.5 self-start bg-brand-800 rounded-xl px-3 py-1.5"
+              >
+                <Text className="text-[11px] font-bold text-white">Retry sync</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {isAuthenticated && !backendEnabled ? (
+          <View
+            testID="cloud-sync-disabled"
+            className="rounded-2xl p-3.5 mt-3 bg-amber-50 border border-amber-200"
+          >
+            <Text className="text-xs font-bold text-amber-900">
+              Cloud sync is off in this build
+            </Text>
+            <Text className="text-[11px] text-amber-900/80 mt-1 leading-4">
+              Firebase sign-in is real, but settings EXPO_PUBLIC_API_BASE_URL
+              connects the account, addresses, favorites and subscriptions to
+              the SaviMane backend.
+            </Text>
+          </View>
+        ) : null}
 
         {/* Guest -> Login prompt OR Authenticated session & Logout */}
         {!isAuthenticated ? (
@@ -353,6 +470,64 @@ export default function ProfileScreen({ navigation }) {
           </View>
         )}
 
+        {/* Account & orders shortcuts */}
+        <View className="bg-white rounded-3xl border border-stone-200 mt-4 overflow-hidden">
+          {[
+            {
+              label: 'Subscriptions & plans',
+              icon: 'card-outline',
+              screen: 'Subscriptions',
+              testID: 'profile-subscriptions-link',
+            },
+            {
+              label: 'My orders',
+              icon: 'receipt-outline',
+              screen: 'Orders',
+              testID: 'profile-orders-link',
+            },
+            {
+              label: 'Payments',
+              icon: 'wallet-outline',
+              screen: 'Payments',
+              testID: 'profile-payments-link',
+            },
+            {
+              label: 'Notifications',
+              icon: 'notifications-outline',
+              screen: 'Notifications',
+              testID: 'profile-notifications-link',
+            },
+            {
+              label: 'Delivery addresses',
+              icon: 'location-outline',
+              screen: 'Addresses',
+              testID: 'profile-addresses-link',
+            },
+          ].map((item, index) => (
+            <Pressable
+              key={item.screen}
+              testID={item.testID}
+              accessibilityRole="button"
+              onPress={() => navigation.navigate(item.screen)}
+              className={`flex-row items-center justify-between px-4 py-3.5 ${
+                index > 0 ? 'border-t border-stone-100' : ''
+              }`}
+            >
+              <View className="flex-row items-center">
+                <Ionicons name={item.icon} size={19} color={colors.primary} />
+                <Text className="ml-2.5 text-sm font-bold text-stone-800">
+                  {item.label}
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={17}
+                color={colors.textMuted}
+              />
+            </Pressable>
+          ))}
+        </View>
+
         {/* Food preference */}
         <Text className="text-base font-extrabold text-stone-900 mt-6 mb-2.5">
           Food preference
@@ -363,58 +538,99 @@ export default function ProfileScreen({ navigation }) {
         <View className="mt-6">
           <SectionHeader
             title="Saved addresses"
-            subtitle="Selected address is used for Home delivery info"
+            subtitle={
+              live
+                ? 'Synced to your account — selected address is used for deliveries'
+                : 'Selected address is used for Home delivery info'
+            }
+            rightLabel="Manage"
+            onRightPress={() => navigation.navigate('Addresses')}
           />
-          <View style={{ gap: 10 }}>
-            {addresses.map((addr) => {
-              const selected = addr.id === selectedAddressId;
-              return (
-                <Pressable
-                  key={addr.id}
-                  testID={`profile-address-${addr.id}`}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  onPress={() => selectAddress(addr.id)}
-                  className={`bg-white rounded-2xl p-4 border flex-row items-start ${
-                    selected ? 'border-green-600' : 'border-stone-200'
-                  }`}
-                >
-                  <Ionicons
-                    name={selected ? 'radio-button-on' : 'radio-button-off'}
-                    size={20}
-                    color={selected ? colors.primary : '#A8A29E'}
-                  />
-                  <View className="ml-3 flex-1">
-                    <View className="flex-row items-center">
-                      <Text className="text-sm font-extrabold text-stone-900">
-                        {addr.label}
+          {addressError ? (
+            <Text
+              testID="profile-address-error"
+              className="text-xs text-red-600 mb-2"
+            >
+              {addressError}
+            </Text>
+          ) : null}
+          {addresses.length === 0 ? (
+            <View className="bg-white rounded-2xl border border-dashed border-stone-300 p-5 items-center">
+              <Ionicons name="location-outline" size={26} color={colors.primary} />
+              <Text className="mt-2 text-sm font-bold text-stone-800">
+                No saved addresses
+              </Text>
+              <Text className="mt-1 text-xs text-stone-500 text-center">
+                Add a delivery address so we know where to bring your meals.
+              </Text>
+              <Pressable
+                testID="profile-add-address-button"
+                accessibilityRole="button"
+                onPress={() => navigation.navigate('Addresses')}
+                className="mt-3 bg-brand-800 rounded-xl px-3.5 py-2"
+              >
+                <Text className="text-xs font-bold text-white">
+                  Add delivery address
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {addresses.map((addr) => {
+                const selected = addr.id === selectedAddressId;
+                return (
+                  <Pressable
+                    key={addr.id}
+                    testID={`profile-address-${addr.id}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => handleSelectAddress(addr.id)}
+                    className={`bg-white rounded-2xl p-4 border flex-row items-start ${
+                      selected ? 'border-green-600' : 'border-stone-200'
+                    }`}
+                  >
+                    <Ionicons
+                      name={selected ? 'radio-button-on' : 'radio-button-off'}
+                      size={20}
+                      color={selected ? colors.primary : '#A8A29E'}
+                    />
+                    <View className="ml-3 flex-1">
+                      <View className="flex-row items-center">
+                        <Text className="text-sm font-extrabold text-stone-900">
+                          {addr.label}
+                        </Text>
+                        {selected ? (
+                          <View className="ml-2 bg-green-100 rounded-full px-2 py-0.5">
+                            <Text className="text-[10px] font-bold text-green-800">
+                              Delivering here
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text className="text-xs text-stone-700 mt-1">
+                        {addr.line1}
+                        {addr.line2 ? `, ${addr.line2}` : ''}
                       </Text>
-                      {selected ? (
-                        <View className="ml-2 bg-green-100 rounded-full px-2 py-0.5">
-                          <Text className="text-[10px] font-bold text-green-800">
-                            Delivering here
-                          </Text>
-                        </View>
-                      ) : null}
+                      <Text className="text-xs font-semibold text-stone-800 mt-0.5">
+                        {addr.city} – {addr.pincode}
+                      </Text>
                     </View>
-                    <Text className="text-xs text-stone-700 mt-1">
-                      {addr.line1}, {addr.line2}
-                    </Text>
-                    <Text className="text-xs font-semibold text-stone-800 mt-0.5">
-                      {addr.city} – {addr.pincode}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
         </View>
 
         {/* Favorites */}
         <View className="mt-6">
           <SectionHeader
             title={`My favorites (${favorites.length})`}
-            subtitle="Heart any dish to save it on this device"
+            subtitle={
+              live
+                ? 'Synced to your account — heart any dish to save it'
+                : 'Heart any dish to save it on this device'
+            }
           />
           {allFavoriteItems.length === 0 ? (
             <View className="bg-white rounded-2xl border border-dashed border-stone-300 p-5 items-center">
@@ -483,18 +699,38 @@ export default function ProfileScreen({ navigation }) {
                   Meal reminders
                 </Text>
                 <Text className="text-xs text-stone-500">
-                  Stored on this device
+                  {live
+                    ? settingsBusy
+                      ? 'Saving to your account…'
+                      : 'Synced to your account'
+                    : 'Stored on this device'}
                 </Text>
               </View>
             </View>
             <Switch
               testID="notifications-switch"
               value={notificationsEnabled}
-              onValueChange={setNotificationsEnabled}
+              onValueChange={handleToggleNotifications}
+              disabled={settingsBusy}
               trackColor={{ false: '#D6D3D1', true: '#86EFAC' }}
               thumbColor={notificationsEnabled ? colors.primary : '#FFFFFF'}
             />
           </View>
+
+          {settingsError ? (
+            <Text
+              testID="profile-settings-error"
+              className="text-xs text-red-600 mt-2"
+            >
+              {settingsError}
+            </Text>
+          ) : null}
+
+          <Text className="text-[11px] text-stone-500 mt-2.5 leading-4">
+            In-app notifications are saved to your account and appear in the
+            Notifications screen. Device push delivery is not enabled in this
+            build unless a native Firebase Messaging build is configured.
+          </Text>
 
           <Pressable
             testID="profile-support-button"
@@ -516,17 +752,15 @@ export default function ProfileScreen({ navigation }) {
           </Pressable>
         </View>
 
-        {/* Honest explanation of what is real vs future backend */}
+        {/* Honest explanation of what is real */}
         <View className="bg-brand-50 rounded-2xl p-4 mt-5">
           <Text className="text-xs font-extrabold text-brand-900">
-            What is real in Stage 2 — and what is still sample data?
+            What is real — and what is local sample data?
           </Text>
           <Text className="text-xs text-brand-900/80 mt-1.5 leading-4">
-            Phone OTP login, Google sign-in, staying signed in after reload, and
-            Logout are real Firebase Authentication. Menus, addresses,
-            favorites, subscription status and delivery tracking are still local
-            sample data on this device. Cloud profile sync arrives in Stage 3 and
-            verified Razorpay payments in Stage 4.
+            {live
+              ? 'Firebase verifies your identity. Your profile, addresses, favorites, support tickets, subscriptions and payments are stored in the SaviMane PostgreSQL backend. Menus come from the backend catalog; Razorpay payments activate plans only after server verification.'
+              : 'Phone OTP login, Google sign-in, staying signed in after reload, and Logout are real Firebase Authentication. Menus, addresses, favorites, subscription status and delivery tracking are local sample data on this device until EXPO_PUBLIC_API_BASE_URL connects the backend.'}
           </Text>
         </View>
       </ScrollView>

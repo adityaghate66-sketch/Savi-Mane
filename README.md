@@ -1,231 +1,331 @@
 # SaviMane — Healthy Food Subscription & Delivery Platform
 
-SaviMane is a healthy tiffin / meal subscription and delivery platform built step by step across **8 stages**. This repository is a **monorepo**: one project folder that holds several apps and shared code packages together.
+SaviMane is a complete healthy tiffin / meal subscription and delivery platform built step by step across **8 stages**. It is a **JavaScript-only** monorepo (`.js` / `.jsx`, no TypeScript source) containing four apps and four shared packages:
 
-> **Current stage: Stage 2 — Real Firebase Authentication (Phone OTP + Google sign-in) — complete and verified**
-> Stage 1's customer UI (menus, plans, dietary-safety filtering, local sample data) is complete and still works as a guest. **Both login methods are real Firebase SDK calls — never faked.** Phone OTP can be tested for free right now with the local Firebase Auth Emulator; real SMS and real Google accounts need your own Firebase project config. Backend database sync (Stage 3), verified Razorpay payments (Stage 4), and live delivery tracking (Stage 7) are **not faked** here.
-> Built with React Native + Expo SDK 58, React Navigation, Zustand, TanStack Query, NativeWind v4, Firebase JS SDK (web) + `@react-native-firebase` (native) — **JavaScript only** (`.js` / `.jsx`, no TypeScript).
+| App / package | What it is | Stack |
+| --- | --- | --- |
+| `apps/customer-app` | Customer mobile/web app | Expo SDK 58, React Native 0.88, React Navigation 7, Zustand, TanStack Query, NativeWind 4, Firebase Auth, Socket.IO client |
+| `apps/backend` | REST API + realtime server + job scheduler | Node.js 22, Express 5, PostgreSQL (`pg`), Firebase Admin, Socket.IO, BullMQ + Redis (optional), Razorpay REST API, Cloudinary signing, FCM Admin |
+| `apps/admin-dashboard` | Admin web console | Next.js 15 (App Router), React 19, Tailwind CSS, TanStack Query, Firebase Email/Password Auth |
+| `apps/delivery-app` | Delivery partner app | Expo SDK 58, React Native, React Navigation, Zustand, Firebase Auth, Expo Location, Socket.IO client |
+| `packages/constants`, `shared-utils`, `validation`, `catalog-data` | Shared diet/cuisine constants, formatters, validators, starter catalog (84 dishes + 12 plans) | Plain CommonJS |
+
+> **Status: all 8 stages are implemented and locally verified.**
+> The full customer → payment → order → delivery → rating/notification loop works against the local PostgreSQL + Firebase Auth Emulator + Express backend. Real Razorpay checkout, live SMS/Google login, FCM push, Cloudinary uploads, and live Firebase staff provisioning require your own credentials — see [Credential-dependent behavior](#7-credential-dependent-behavior-no-faking). Missing credentials always produce honest errors; nothing is faked.
 
 ---
 
-## 1. Repository layout (what each folder is for)
+## 1. Stage-by-stage feature map
+
+| Stage | Area | What is implemented |
+| --- | --- | --- |
+| **1** | Customer app UI + catalog | 17 customer screens, 84 dishes / 12 plans, 4 strict diet × cuisine combinations (`VEG`/`NON_VEG` × `NORTH_INDIAN`/`SOUTH_INDIAN`), daily menu rotation (Today/Tomorrow/Upcoming), dish/plan detail with mismatch gates, favorites, addresses, support FAQ, dietary-safety filtering everywhere, local sample/guest mode when no backend is configured |
+| **2** | Real Firebase Authentication | Real Phone OTP (`RecaptchaVerifier` + `signInWithPhoneNumber`) and Google sign-in on web (native implementations via `@react-native-firebase/auth` + Google Sign-In v17), real ID-token session persistence, logout privacy, real Firebase `displayName` update, emulator-only OTP helper, honest `EMULATOR` / `LIVE` / `NOT SET UP` banner |
+| **3** | Backend API + PostgreSQL + account sync | Express API with SQL migrations 001–005, catalog endpoints with identical dietary filtering, Firebase ID-token verification, profile/preferences bootstrap + sync, address CRUD with one-default constraint and IDOR protection, favorites, Postgres-backed support-ticket rate limiting, FCM token registration, health check |
+| **4** | Subscriptions + real Razorpay payments | Server-created subscriptions stay `PENDING` until a Razorpay payment signature verifies and the payment is captured; `POST /api/payments/webhook` verifies the raw-body HMAC, records idempotent `payment_events`, activates once and dedupes retries; refunds, cancellation, renewal; honest 503 `PAYMENT_NOT_CONFIGURED` when keys are absent |
+| **5** | Admin dashboard | Firebase Email/Password login gated by the `admins` table; 11 navigation sections (dashboard analytics + manual job triggers, customers + detail/deactivate, plans, food items + Cloudinary signed uploads or manual URL, daily menus, orders, delivery staff + dispatch/assignments, payments + refunds, ratings/reviews + admin replies, support tickets, notifications/broadcasts) |
+| **6** | Daily menus, orders, subscriptions & scheduled jobs | Curated daily menus per diet/cuisine (admin-managed or deterministic rotation), idempotent daily order generation (`generateDailyOrders`) with immutable order-item/address/food snapshots, subscription expiry + renewal reminders, BullMQ repeatable schedulers (or manual admin triggers without Redis), notification dedupe via reference keys |
+| **7** | Delivery partner app + live tracking + notifications | Delivery app login gated by `delivery_staff`, active assignment list + detail, strict status state machine (`ASSIGNED → ACCEPTED → PICKED_UP → OUT_FOR_DELIVERY → DELIVERED/FAILED`), live location sharing, Google Maps directions URL, Socket.IO rooms (`order:<id>`, `user:<uid>`, `assignment:new`) for realtime order/tracking updates, in-app notifications with read state |
+| **8** | Feedback, reviews, notifications & end-to-end verification | Delivered-order ratings (taste, food quality, packaging, delivery experience + comment), food reviews, admin feedback pages, customer notifications center, payments/orders/subscriptions screens, real browser E2E tests for guest, auth emulator, and live backend flows, backend integration suite, CI workflow |
+
+---
+
+## 2. Repository layout
 
 ```text
 SaviMane/
 ├── apps/
-│   ├── customer-app/        # Customer mobile app (Expo SDK 58 + React Navigation)
-│   ├── delivery-app/        # Planned: Delivery partner app (later stage)
-│   ├── admin-dashboard/     # Planned: Admin web dashboard (later stage)
-│   └── backend/             # Planned: Node.js + Express API (Stage 3)
+│   ├── customer-app/            # Expo customer app (stages 1–4, 7–8 UI)
+│   │   ├── src/screens/         # Splash, Login, OTP, Home, Menu, Plans, FoodDetail, PlanDetail,
+│   │   │                        # Profile, EditProfile, Subscriptions, Orders, OrderDetail,
+│   │   │                        # Payments, Notifications, Addresses, Support
+│   │   ├── src/services/        # API client, menu/plan/account/subscription/order/payment/
+│   │   │                        # notification/review/socket/razorpay services + Firebase auth
+│   │   ├── src/hooks/           # TanStack Query hooks + account sync + socket + FCM status
+│   │   ├── scripts/             # ui-smoke-test.js, stage2-auth-ui-test.js, stage3-backend-ui-test.js
+│   │   └── src/__tests__/       # 25 pure Node unit tests
+│   ├── backend/
+│   │   ├── src/db/migrations/   # 001_init … 005_daily_menus_updated_at (plain SQL)
+│   │   ├── src/routes/          # health, catalog, me, subscriptions/orders/payments/
+│   │   │                        # notifications/reviews, admin, delivery
+│   │   ├── src/services/        # business logic (subscriptions, payments, orders, delivery, admin…)
+│   │   ├── src/workers/         # BullMQ schedulers + idempotent job functions
+│   │   └── src/__tests__/       # 9 unit + 16 integration tests (real Postgres + Auth Emulator)
+│   ├── admin-dashboard/         # Next.js admin console (port 3001)
+│   └── delivery-app/            # Expo delivery partner app
 ├── packages/
-│   ├── constants/           # Shared enum-like constants (VEG, NON_VEG, cuisines, meals, roles)
-│   ├── shared-utils/        # Currency/date/meal-window formatters
-│   └── validation/          # Shared validators (diet, cuisine, name, email, E.164 phone, OTP)
+│   ├── constants/               # VEG/NON_VEG, cuisines, meals, roles, auth providers, ticket categories
+│   ├── shared-utils/            # currency/date/meal-window formatters (JS + CJS core for Node tests)
+│   ├── validation/              # shared diet/cuisine/name/email/E.164 phone/OTP validators
+│   └── catalog-data/            # 84 dishes + 12 plans seeded to PostgreSQL and used in sample mode
 ├── scripts/
-│   ├── firebase-setup.js     # Beginner wizard: writes apps/customer-app/.env
-│   └── verify-firebase-auth.js # REST-level proof against the local Firebase Auth Emulator
-├── firebase.json            # Firebase Auth Emulator config (127.0.0.1:9099)
-├── package.json             # Root npm workspace config + convenience scripts
-├── .gitignore               # Ignores .env, .env.backup, google-services.json, GoogleService-Info.plist, .firebase/
-├── preview/                 # UI test screenshots + JSON results
+│   ├── postgres-local.js        # Project-local PostgreSQL cluster on 127.0.0.1:5433
+│   ├── firebase-setup.js        # Beginner wizard writing apps/customer-app/.env
+│   ├── verify-firebase-auth.js  # REST-level emulator verification (8 checks)
+│   └── seed-local-identities.js # Local demo admin + delivery emulator/DB identities
+├── .github/workflows/ci.yml     # Unit tests, admin build, customer export, real integration tests
+├── docker-compose.yml           # Optional Postgres 5433 + Redis 6379 containers
+├── firebase.json                # Firebase Auth Emulator config (127.0.0.1:9099)
+├── package.json                 # npm workspaces + root convenience scripts
 └── README.md
 ```
 
-### Why a monorepo + shared packages?
-All three apps (customer, delivery, admin) and the backend need the exact same meanings for `VEG`, `NON_VEG`, `NORTH_INDIAN`, `SOUTH_INDIAN`, currency formatting, and input validation. Keeping them in `packages/*` prevents each app from inventing slightly different rules.
-
-`package.json` at the root declares:
-
-```json
-"workspaces": ["apps/*", "packages/*"]
-```
-
-So running `npm install` once at the root installs dependencies for every workspace and links `@savimane/constants`, `@savimane/shared-utils`, and `@savimane/validation` automatically.
+Full customer-app documentation: [`apps/customer-app/README.md`](apps/customer-app/README.md).
 
 ---
 
-## 2. Node version recommendation (important)
+## 3. Requirements
 
-- **Recommended:** **Node 22 LTS** (`22.13.0` or newer in the 22.x line).
-- On this machine Node **25.9.0** was used and everything passes, but Expo SDK 58 / React Native 0.88 target LTS Node ranges and print harmless `EBADENGINE` warnings on odd-numbered Node 25.
-- To switch cleanly with `nvm`:
-  ```bash
-  nvm install 22
-  nvm use 22
-  node -v
-  ```
-  Or with Homebrew on macOS: `brew install node@22`.
+- **Node.js 22 LTS** recommended (`>=22.13.0`; Node 25 works but prints harmless Expo `EBADENGINE` warnings).
+- **PostgreSQL 17** (or 16/14+) either:
+  - installed locally (e.g. `brew install postgresql@17`), started with `npm run db:start` on port **5433**, or
+  - via Docker: `docker compose up -d postgres redis` (optional Redis enables BullMQ scheduling).
+- **Java 17+** for the Firebase Auth Emulator (`npm run firebase:emulator`).
+- **Google Chrome** for the optional browser UI tests (macOS default path `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`; override with `SAVIMANE_CHROME_PATH=/path/to/chrome`).
 
 ---
 
-## 3. Quick start (from the repository root)
+## 4. Quick start — full local stack (4 terminals)
+
+### One-time setup
 
 ```bash
-# 1. Install all workspace dependencies
+cd /Users/aditya.66/SaviMane
 npm install
 
-# 2. Start the customer app on web (http://localhost:8081)
-npm run customer:web
+# Backend env (local Postgres 5433 + Auth Emulator 9099)
+cp apps/backend/.env.example apps/backend/.env
 
-# Or start the Expo dev server and choose a target interactively:
-npm run customer:start
-#   press w -> web browser
-#   press a -> Android dev build / emulator (needs Android Studio)
-#   press i -> iOS dev build / simulator (needs macOS + full Xcode)
-
-# 3. Run fast unit tests (no server required)
-npm run customer:test
-
-# 4. Run Expo's health check
-npm run customer:doctor
-
-# 5. Optional: run browser UI smoke tests + screenshots
-#    (Keep the Expo web server running in another terminal first;
-#     requires Google Chrome at /Applications/Google Chrome.app/... on macOS)
-npm run customer:test:ui
+# Start the project-local PostgreSQL cluster on 127.0.0.1:5433
+# (creates databases `savimane` and `savimane_test`)
+npm run db:start
+# ...or with Docker: docker compose up -d postgres
 ```
 
-Full beginner documentation for the customer app (screen list, auth setup, folder tree, file-by-file guide, testing, debugging) lives in **[`apps/customer-app/README.md`](apps/customer-app/README.md)**.
+### Terminal 1 — Firebase Auth Emulator (real OTP / Google / Email-Password logic, free, no SMS)
 
----
-
-## 4. Stage 2: test REAL Phone OTP + Google login locally for FREE (2 terminals)
-
-You do **not** need a Firebase cloud project or a paid SMS account to see real login working. Google's **Firebase Auth Emulator** runs the real Firebase Authentication verification logic on your computer, generates real 6-digit OTP codes, issues real Firebase ID tokens (JWTs), and provides a real Google OAuth test popup widget.
-
-### Terminal 1 — start the Firebase Auth Emulator
 ```bash
-cd /Users/aditya.66/SaviMane
 npm run firebase:emulator
+# Auth Emulator: http://127.0.0.1:9099  (project demo-savimane)
 ```
-This runs `firebase emulators:start --only auth --project demo-savimane` on `http://127.0.0.1:9099` (configured in `firebase.json`). Leave it running.
 
-### Terminal 2 — point the app at the emulator, then start Expo web
+### Terminal 2 — backend API (real Express + PostgreSQL)
+
 ```bash
-cd /Users/aditya.66/SaviMane
-npm run firebase:setup -- --emulator --yes
-# (or run `npm run firebase:setup` interactively and choose option 1)
+npm run backend:setup       # runs SQL migrations + seeds 84 dishes / 12 plans
+npm run backend:start       # http://127.0.0.1:4000/api  (health: /api/health)
+```
 
+Optional demo staff accounts (requires emulator + backend running):
+
+```bash
+npm run seed:identities
+```
+
+This creates/refreshes two local emulator accounts and links them to PostgreSQL `admins` / `delivery_staff` rows, then verifies `/api/admin/me` and `/api/delivery/me` with real ID tokens:
+
+| Role | Email | Password | Extra |
+| --- | --- | --- | --- |
+| Admin | `admin@savimane.local` | `SaviMane@12345` | role `super_admin` |
+| Delivery partner | `delivery@savimane.local` | `SaviMane@12345` | phone `+919800000001`, bike |
+
+> These are **local emulator-only demo accounts**. In live Firebase you must create real Firebase users and matching `admins`/`delivery_staff` rows; backend role checks always verify the Firebase token UID against PostgreSQL.
+
+### Terminal 3 — customer app (web)
+
+Copy `.env.example` to `.env` or start with inline env. For the full live backend experience:
+
+```bash
 cd apps/customer-app
 npx expo start --web --clear
-```
-`npm run firebase:setup` writes `apps/customer-app/.env` with `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://127.0.0.1:9099` (backing up any previous `.env` to `.env.backup`). **Restart Expo with `--clear` whenever you change `.env`**, because `EXPO_PUBLIC_*` values are baked into the bundle.
-
-### What you can now try in the browser at `http://localhost:8081`
-1. Splash → auto-routes to **Login** (no fake session). The blue **EMULATOR** banner tells you exactly where auth is running.
-2. **Phone OTP:** enter `9876543210` (default `+91`) → **Send OTP** → tap **Fetch code from Firebase Emulator** (that code really came from Firebase's local API) → enter a wrong code first to see `auth/invalid-verification-code`, then **Auto-fill** the real code → **Verify & Sign In** → you land on Home (or the tab you came from, e.g. Plans if you tapped "Log in" from Plan Detail).
-3. **Profile:** shows `SIGNED IN`, `Signed in with Phone OTP`, the verified phone, and your real Firebase UID. The name field updates your **real Firebase Auth display name**; the OTP-verified phone field is read-only.
-4. **Reload the page:** Firebase keeps you signed in (real JWT in `localStorage`) until you **Log out**. Logout restores `Guest User` so the previous person's details never leak.
-5. **Google sign-in:** tap **Continue with Google** → the Firebase Emulator's Google OAuth widget opens in a browser popup → enter any email + display name → sign in. You get a real Firebase Google session with `sign_in_provider: "google.com"`. Closing the popup instead shows the honest `auth/popup-closed-by-user` error.
-
-> **Why the emulator helper is safe:** it only exists when `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL` is set; in live mode the button does not render at all. It reads the code from Firebase's own emulator API — it does **not** bypass verification (`confirmationResult.confirm(code)` still runs on Firebase).
-
-Optional REST-level proof (8 checks against the emulator, no browser needed):
-```bash
-npm run firebase:verify-auth
+# with these variables in apps/customer-app/.env (or inline):
+# EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://127.0.0.1:9099
+# EXPO_PUBLIC_API_BASE_URL=http://127.0.0.1:4000/api
+# EXPO_PUBLIC_SOCKET_URL=http://127.0.0.1:4000   (optional; defaults to API origin)
 ```
 
----
+Open `http://localhost:8081`. Phone OTP test number: `9876543210` (default `+91`) → **Send OTP** → **Fetch code from Firebase Emulator** → verify. Without `EXPO_PUBLIC_API_BASE_URL`, the app runs in honest guest/sample mode (menus/plans local, no fake backend/payment/orders).
 
-## 5. Stage 2: connect your OWN Firebase project (real SMS + real Google accounts)
+### Terminal 4 — admin dashboard & delivery app
 
-Follow these click-by-click steps when you are ready for real logins:
-
-1. Create a **free** project at [console.firebase.google.com](https://console.firebase.google.com/) (Spark plan).
-2. **Add a Web app** (`</>` icon) in Project Settings → **Your apps**. Copy these 5 values into `apps/customer-app/.env`:
-   ```dotenv
-   EXPO_PUBLIC_FIREBASE_API_KEY=AIza...
-   EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
-   EXPO_PUBLIC_FIREBASE_PROJECT_ID=your-project-id
-   EXPO_PUBLIC_FIREBASE_APP_ID=1:123456789:web:abcdef
-   EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=123456789
-   ```
-   Remove/comment `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL` so the app switches from `emulator` mode to `live` mode.
-3. **Authentication → Sign-in method:** enable **Phone** and **Google** (Google asks for a support email).
-4. **Authentication → Settings → Authorized domains:** add `localhost` (and any domain you deploy to). Otherwise Google login fails with `auth/unauthorized-domain`.
-5. **Google Web OAuth Client ID (needed for Android native):** in [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials), create/copy the **OAuth 2.0 Client ID of type "Web application"** (`client_type: 3` in `google-services.json`) and add it as `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` in `.env`. Android requires a Firebase-compatible Google ID token; iOS reads `GIDClientID` from `GoogleService-Info.plist` instead. `npm run firebase:setup` auto-fills `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` from `google-services.json` when that file is present.
-6. **Android native:** Firebase Console → Project Settings → **Add Android app** (package `com.savimane.customer`, see `apps/customer-app/app.json`) → download `google-services.json` and place it directly inside `apps/customer-app/`.
-   Add your **SHA-1 and SHA-256** fingerprints in the Android app settings (Phone Auth and Google Sign-In require them). For the debug keystore:
-   ```bash
-   keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
-   ```
-7. **iOS native (macOS):** Firebase Console → **Add iOS app** (bundle ID from `apps/customer-app/app.json`) → download `GoogleService-Info.plist` and place it directly inside `apps/customer-app/`. Requires **full Xcode**, **CocoaPods**, and `ios.useFrameworks: "dynamic"` (already set in `app.json` because Firebase Apple SDK 13+ is distributed via Swift Package Manager only).
-8. **Restart Expo** (`npx expo start --web --clear`, or your native dev build) after editing `.env` or adding native config files.
-
-`apps/customer-app/.env.example` lists every variable with comments; `.env`, `.env.backup`, `google-services.json`, and `GoogleService-Info.plist` are **git-ignored** so your keys never get committed.
-
----
-
-## 6. Native builds: why standard Expo Go does NOT work for Stage 2
-
-`@react-native-firebase/auth` and `@react-native-google-signin/google-signin` are **native modules** that are not bundled inside the stock Expo Go app. Our native auth service checks for those native modules at runtime and fails with a clear message (`auth/native-module-missing` / `auth/native-google-module-missing`) instead of crashing at startup.
-
-To run real Phone OTP / Google Sign-In on Android or iOS, build a development client (`expo-dev-client` is already installed):
+Admin dashboard (`http://localhost:3001`):
 
 ```bash
-cd /Users/aditya.66/SaviMane/apps/customer-app
-
-npx expo run:android   # prebuilds Android ONLY (needs google-services.json, ANDROID_HOME set)
-npx expo run:ios       # prebuilds iOS ONLY (needs GoogleService-Info.plist, full Xcode + CocoaPods)
+cp apps/admin-dashboard/.env.local.example apps/admin-dashboard/.env.local
+# Uncomment NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://127.0.0.1:9099 in .env.local
+npm run admin:dev
 ```
 
-`app.config.js` only enables `@react-native-firebase/app`, `@react-native-firebase/auth`, `@react-native-google-signin/google-signin` and the `googleServicesFile` paths **after** the corresponding real native file exists in `apps/customer-app/`.
+Delivery app (use a different Expo web port while the customer app runs on 8081):
 
-> **Important prebuild rule:** Do **not** run bare `npx expo prebuild`. Bare prebuild processes **BOTH** platforms and RNFB's config plugins throw if either `google-services.json` or `GoogleService-Info.plist` is missing. `npx expo run:android` / `npx expo run:ios` prebuild only their own platform; if you need prebuild alone, always pass `--platform android` or `--platform ios`.
+```bash
+cp apps/delivery-app/.env.example apps/delivery-app/.env
+# Uncomment EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://127.0.0.1:9099 in .env
+cd apps/delivery-app
+npx expo start --web --port 8082 --clear
+```
 
-**Emulator mode on native devices:**
-- **Android emulator:** `127.0.0.1` inside the emulator means the emulator itself, not your computer. `resolveEmulatorUrlForPlatform` automatically rewrites `http://127.0.0.1:9099` / `http://localhost:9099` → `http://10.0.2.2:9099` on Android.
-- **Physical Android phone:** set `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://<your-computer-LAN-IP>:9099` (same Wi-Fi, firewall allows 9099).
-- **iOS Simulator:** shares your Mac's loopback, so `http://127.0.0.1:9099` works directly.
+Sign in with the demo delivery login. `npm run delivery:start` / `npm run delivery:web` also exist for interactive/native start.
 
 ---
 
-## 7. Verification & test commands cheat sheet
+## 5. Environment files
 
-| Command | What it verifies | Result on this machine |
+All `.env` files are git-ignored. Templates are committed.
+
+| File | Purpose | Key variables |
 | --- | --- | --- |
-| `npm run customer:test` | 25 unit tests (7 Stage 1 + 18 Stage 2 auth helpers, pure Node, offline) | 25/25 pass |
-| `npm run customer:doctor` | Expo SDK/package health (`expo-doctor`) + `npx expo install --check` | 20/20 pass |
-| `npm run customer:test:ui` | Stage 1 guest UI regression (57 browser assertions, all 4 diet/cuisine combos, dietary safety, honest checkout/support) | 57/57 pass |
-| `npm run customer:test:ui:auth:unconfigured` | 13 browser assertions: `NOT SET UP`, disabled auth buttons, no fake login, honest guest browsing (requires `.env` removed) | 13/13 pass |
-| `npm run customer:test:ui:auth:emulator` | 33 browser assertions: real emulator OTP, wrong-code rejection, `returnTo`, real JWTs, `accounts:lookup` display name, reload persistence, logout privacy, Google popup cancel + success | 33/33 pass |
-| `npm run firebase:verify-auth` | 8 real Firebase Auth Emulator REST checks (OTP generation, `INVALID_CODE`, real UID/JWT, cleanup) | 8/8 pass |
+| `apps/customer-app/.env` (from `.env.example`) | Firebase Web config + live/sample mode | `EXPO_PUBLIC_FIREBASE_*`, `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL`, `EXPO_PUBLIC_API_BASE_URL`, `EXPO_PUBLIC_SOCKET_URL` |
+| `apps/backend/.env` (from `.env.example`) | API, PostgreSQL, auth verification, integrations | `PORT`, `DATABASE_URL`, `DATABASE_SSL`, `FIREBASE_AUTH_MODE`, `FIREBASE_AUTH_EMULATOR_HOST`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_PATH`, `RAZORPAY_*`, `CLOUDINARY_*`, `REDIS_HOST`, `REDIS_PORT`, `CORS_ORIGINS`, `SUPPORT_TICKET_HOURLY_LIMIT` |
+| `apps/admin-dashboard/.env.local` (from `.env.local.example`) | Admin API + Firebase Web config | `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_FIREBASE_*`, `NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL` |
+| `apps/delivery-app/.env` (from `.env.example`) | Delivery API + Firebase Web config | `EXPO_PUBLIC_API_BASE_URL`, `EXPO_PUBLIC_SOCKET_URL`, `EXPO_PUBLIC_FIREBASE_*`, `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL` |
 
-The two auth UI test commands need the Expo web server running on port 8081 **matching the `.env` mode** (restart with `--clear` after changing `.env`). Screenshots and JSON results are saved in `preview/`.
+Expo bakes `EXPO_PUBLIC_*` into the bundle — restart Expo with `--clear` after changing `.env`. Helpers: `npm run firebase:setup` writes the customer `.env` for emulator/unconfigured/live mode.
 
 ---
 
-## 8. Root `package.json` scripts cheat sheet
+## 6. Core guarantees
 
-| Command | What it does |
-| --- | --- |
-| `npm run customer:start` | Starts Expo dev server (`expo start` inside `apps/customer-app`) |
-| `npm run customer:web` | Starts Expo dev server and opens the web build |
-| `npm run customer:android` | Starts Expo and targets Android |
-| `npm run customer:ios` | Starts Expo and targets iOS simulator |
-| `npm run customer:test` | Runs `node --test src/__tests__/*.test.js` unit tests (fast, offline) |
-| `npm run customer:test:ui` | Runs Stage 1 guest browser UI smoke test + screenshots |
-| `npm run customer:test:ui:auth` | Runs Stage 2 auth browser UI test (default `--mode=emulator`) |
-| `npm run customer:test:ui:auth:unconfigured` | Runs Stage 2 unconfigured/no-fake-login browser test |
-| `npm run customer:test:ui:auth:emulator` | Runs Stage 2 full real emulator Phone OTP + Google browser test |
-| `npm run customer:doctor` | Runs `expo-doctor` to verify package/SDK compatibility |
-| `npm run firebase:setup` | Beginner wizard that writes `apps/customer-app/.env` (interactive, `--emulator`, `--unconfigured`) |
-| `npm run firebase:emulator` | Starts the local Firebase Auth Emulator on `127.0.0.1:9099` |
-| `npm run firebase:verify-auth` | Verifies real OTP + JWT flow directly against the emulator REST API |
+### Dietary / cuisine isolation (all 4 combinations)
+`VEG`/`NON_VEG` × `NORTH_INDIAN`/`SOUTH_INDIAN` are enforced in:
+- bundled sample catalog and PostgreSQL catalog queries (`diet = $1 AND cuisine = $2 AND is_active = TRUE`),
+- customer menu/plans/food-detail/deep-link mismatch gates, favorites, daily menus, order generation,
+- backend validators (invalid combinations rejected, never silently mixed), and integration tests across all combinations.
+
+### Payment safety
+- `POST /api/subscriptions` creates a subscription in `PENDING`. It never activates without a verified payment.
+- `POST /api/payments/create-order` calls Razorpay Orders API with an idempotency key; `POST /api/payments/verify` verifies the HMAC signature **and** confirms the payment is captured with the expected amount/order.
+- `POST /api/payments/webhook` verifies `X-Razorpay-Signature` over the exact raw body, stores `payment_events` with a unique provider event ID (dedupes retries), activates only on `payment.captured`/`order.paid`, and processes refunds.
+- Razorpay Checkout in the customer app is loaded from Razorpay's real web SDK and is **web-only** in this build. Native builds show an honest error; the subscription stays `PENDING` and nothing is charged.
+- Admin refunds require real Razorpay credentials; absent keys return `503 PAYMENT_NOT_CONFIGURED`.
+
+### Immutable snapshots & idempotent jobs
+- Orders store immutable `delivery_address` snapshots and `order_items` snapshots (name, price, diet, cuisine, meal type, image key) even if the user later edits/deletes an address or admin edits a dish.
+- Daily order generation uses a PostgreSQL advisory lock + unique index on `(subscription_id, order_date, meal_type)` and skips existing orders — safe to re-run.
+- Subscription expiry and renewal reminders use deterministic `reference_key` uniqueness, so retries never duplicate notifications.
+- BullMQ schedulers use `upsertJobScheduler` (stable IDs, no duplicate repeatable jobs). Without Redis the API still runs and admins can trigger the same idempotent functions manually from the dashboard.
+
+### Realtime
+- Socket.IO requires a valid Firebase ID token during handshake; clients can only join `order:<id>` rooms they own / are assigned to / administer.
+- Customer `OrderDetail` joins the order room and refetches on `order:status` / `tracking:update`; reconnects re-join every tracked room.
+- Delivery app receives `assignment:new` and emits location/status updates through the authenticated REST API, which broadcasts to customer rooms.
 
 ---
 
-## 9. Honesty map: local sample data vs future stages
+## 7. Credential-dependent behavior (no faking)
 
-| Feature | Current behaviour (Stage 1 + Stage 2) | Where it becomes real |
+| Feature | Local/emulator (works now) | Live credentials required | Behavior when missing |
+| --- | --- | --- | --- |
+| Customer Phone OTP + Google login | Firebase Auth Emulator (real Firebase verification logic) | Firebase Web config keys; Phone + Google providers enabled; authorized domains; native dev build + `google-services.json` / `GoogleService-Info.plist` + SHA fingerprints | `NOT SET UP` banner, sign-in buttons disabled; guest browsing still works |
+| Backend token verification | `FIREBASE_AUTH_MODE=emulator` + emulator on 9099 | `FIREBASE_AUTH_MODE=live`, real `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_PATH` for revocation checks | Server refuses unsafe config (production + emulator is rejected) |
+| Admin / Delivery login | Local emulator accounts via `npm run seed:identities` | Real Firebase Email/Password project + `admins`/`delivery_staff` rows; admin-created delivery logins in live mode need `FIREBASE_SERVICE_ACCOUNT_PATH` | Unconfigured banner / sign-in error; non-admin tokens get 403 |
+| Razorpay checkout, webhooks, refunds | Integration tests use a local mock gateway with real HMAC verification; UI returns honest 503 when backend keys absent | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`; configure webhook URL `https://<api>/api/payments/webhook` | `503 PAYMENT_NOT_CONFIGURED` / `WEBHOOK_NOT_CONFIGURED`; subscription stays `PENDING`, UI says nothing was charged |
+| FCM push | In-app notifications persisted in PostgreSQL and shown in the app | Live Firebase project + `FIREBASE_SERVICE_ACCOUNT_PATH` + native Firebase Messaging build/token | Customer hook reports push `unavailable`; backend sends `{sent:false, reason:'FCM_NOT_CONFIGURED'}` while in-app notification is still stored |
+| Cloudinary image upload | Admin can paste a secure `https://` image URL | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | `503 UPLOADS_NOT_CONFIGURED` with clear message |
+| Delivery navigation | Google Maps directions URL scheme (no key needed) | Embedded map SDK/key if desired later | URL navigation works without a Maps API key |
+| Redis / BullMQ schedules | API runs without Redis; manual admin job buttons work | Redis on `REDIS_HOST:REDIS_PORT` (Docker Compose includes Redis) | Logs warning, schedulers disabled, manual triggers still idempotent |
+| Support tickets | Real Postgres rows + hourly rate limit | — | — |
+
+---
+
+## 8. Test, verification & build commands
+
+### Fast unit/build checks (no servers needed except `expo-doctor` cache/network)
+
+| Command | What it verifies | Latest result |
 | --- | --- | --- |
-| Veg / Non-Veg & North / South Indian preferences | Real local state, persisted on device via AsyncStorage; never shows incompatible dishes anywhere (including favorites and deep links) | Stays local + syncs to profile in Stage 3 |
-| Menus & plans | 84 sample dishes + 12 sample plans filtered by diet & cuisine | Fetched from Express + database in Stage 3 |
-| Subscription status / delivery status / addresses | Clearly labelled **sample** status cards + switchable sample addresses | Real subscription & order records in Stages 3–4 |
-| Checkout / subscribing to a plan | Explains no payment is collected; offers real login to guests, still never fakes a payment | Verified Razorpay order + signature verification in Stage 4 |
-| **Phone OTP login** | **Real Firebase Authentication** (live SMS in live mode; real Firebase-generated codes in local emulator mode) | Complete in Stage 2 (native dev build required for native SMS/Google) |
-| **Google sign-in** | **Real Firebase Google OAuth** (live Google accounts in live mode; emulator Google widget in emulator mode) | Complete in Stage 2 |
-| **Session persistence / logout** | **Real Firebase ID token** persisted by Firebase; logout wipes identity, keeps local favorites/preferences | Complete in Stage 2 |
-| **Profile name** | **Real Firebase Auth `displayName` update** when signed in | Addresses, favorites & preferences sync to backend in Stage 3 |
-| Support tickets | Saved **only on this device** (`SAVED_ON_DEVICE`, clearly labelled "not sent") | Persisted to backend in Stage 3 |
-| Live delivery tracking | Visual stage tracker with sample status states | Socket.IO real-time tracking in Stage 7 |
+| `npm run customer:test` | 25 customer unit tests (Stage 1 catalog/dietary safety + Stage 2 auth helpers) | **25/25 pass** |
+| `npm run backend:test` | 9 backend unit tests (config guards, auth middleware, mappers, validators, error handler) | **9/9 pass** |
+| `npm run delivery:test` | 7 delivery utility tests (state machine, addresses, Maps URL, location validation) | **7/7 pass** |
+| `npm run admin:build` | Next.js production build (13 routes) | **success** |
+| `npm run customer:export` | Expo web static export (also proves JS-only bundle compiles) | **success** |
+| `npm run customer:doctor` | `expo-doctor` SDK/package health (NativeWind TS generation disabled) | **20/20 pass** |
+
+### Backend integration tests (real Postgres + real Firebase Auth Emulator)
+
+Prerequisites: `npm run db:start` (creates `savimane_test`) and `npm run firebase:emulator` running.
+
+```bash
+npm run backend:test:integration
+```
+
+Runs 9 Stage 3 integration tests (`api.integration.test.js`) + 7 Stage 4–7 tests (`stage4_7.integration.test.js`) = **16/16 pass**. They run migrations/seed on `savimane_test`, use real emulator-issued JWTs, direct SQL verification, a local HTTP mock of Razorpay's REST API (real HMAC signatures/amount checks still run in backend code), and clean up created emulator users. The test guard refuses to run against any database whose name is not `savimane_test`.
+
+### Browser UI tests (require running services + Chrome)
+
+Start the services described in [Quick start](#4-quick-start--full-local-stack-4-terminals) first. Each script launches headless Chrome via CDP and writes JSON results/screenshots to `preview/`.
+
+| Command | Prerequisites | What it covers | Latest result |
+| --- | --- | --- | --- |
+| `npm run customer:test:ui` | Expo web on `:8081` (works in emulator+backend mode and unconfigured mode) | 57 guest assertions: all 4 diet/cuisine combos, Today/Tomorrow/Upcoming, deep-link mismatch gates, favorites safety, local persistence, honest checkout/support | **57/57 pass** |
+| `npm run customer:test:ui:auth:emulator` | Emulator running + Expo web with emulator auth (backend optional) | 33 assertions: real Phone OTP, wrong-code rejection, returnTo, real JWT/UID, `accounts:lookup` displayName, reload persistence, logout privacy, Google popup cancel + success | **33/33 pass** |
+| `npm run customer:test:ui:stage3` | Postgres + emulator + backend on `:4000` **without Razorpay keys** + Expo web on `:8081` with `EXPO_PUBLIC_API_BASE_URL` | 18 assertions: real OTP login, `/api/me` bootstrap/sync, address CRUD, PENDING subscription + honest 503 checkout, support ticket, favorites/review, DB-seeded order/tracking/payment/notification views, delivered rating persisted, payments, notification read | **18/18 pass** |
+| `npm run customer:test:ui:auth:unconfigured` | Expo web restarted with `.env` unconfigured | 13 assertions: `NOT SET UP`, disabled auth buttons, no fake login, guest browsing | **13/13 pass** (requires switching `.env` + Metro restart) |
+| `npm run firebase:verify-auth` | Emulator running | 8 REST checks: real OTP, wrong-code `INVALID_CODE`, real UID/JWT, cleanup | **8/8 pass** |
+
+UI test scripts need Chrome at the macOS default path unless you set `SAVIMANE_CHROME_PATH` to your Chrome executable.
+
+### Delivery & Admin manual verification
+
+- Admin: `npm run admin:dev` → `http://localhost:3001` → sign in with `admin@savimane.local` / `SaviMane@12345` (after `seed:identities` and `.env.local` emulator setup). `npm run seed:identities` also verifies `/api/admin/me` and `/api/delivery/me` directly with real tokens.
+- Delivery: start with `.env` emulator setup on port 8082, sign in with `delivery@savimane.local` / `SaviMane@12345`, view assignments, advance status, share location, open Maps directions URL.
+
+### CI
+
+`.github/workflows/ci.yml` runs on push/PR/manual dispatch:
+
+1. `unit-tests-and-builds`: install → customer/backend/delivery unit tests → admin production build → customer web export.
+2. `backend-integration`: PostgreSQL 17 service on port 5433 (`savimane_test`) + Java 17 + Firebase Auth Emulator (`firebase emulators:exec`) → `npm run backend:test:integration`.
+
+Browser UI tests are documented for local runs (they need Chrome, a live Metro dev server, backend, and emulator together).
+
+---
+
+## 9. Stack notes & honest deviations from the original wish list
+
+The project brief listed some libraries that were not used; the delivered code is complete and tested with the following substitutions:
+
+| Requested | Actual in repo | Why / consequence |
+| --- | --- | --- |
+| Prisma ORM | Raw `pg` + versioned SQL migrations (`apps/backend/src/db/migrations/001–005`) | Full control over PostgreSQL constraints, partial unique indexes, advisory locks, snapshots and transactional payment/webhook logic; no generated client |
+| Zod | Hand-written validators in `@savimane/validation` + `apps/backend/src/services/validators.js` | Shared between customer UI and backend; deterministic error shapes |
+| JWT library for custom sessions | Firebase Authentication ID tokens (JWTs) verified by `firebase-admin` | Real issuer, phone/Google providers, revocation support; backend never mints its own tokens |
+| Jest + Supertest | Node built-in `node:test` + `assert` + real `fetch` HTTP calls + CDP browser scripts | Zero extra test framework deps; integration tests hit the real Express server/Postgres/emulator |
+| ESLint + Prettier | Not configured | No lint/format scripts exist; code follows consistent existing style |
+| TypeScript | **Not used** — `.js` / `.jsx` only; `typescript` devDependency removed and NativeWind TS file generation disabled | Enforces the JavaScript-only requirement |
+| Embedded Google Maps SDK | Google Maps directions URL (`https://www.google.com/maps/dir/?api=1&destination=…`) | Works without an API key; delivery app shows addresses + opens turn-by-turn directions |
+| Razorpay native SDK | Razorpay Web Checkout (`checkout.js`) on web | Native customer build reports web-only checkout honestly; subscription remains PENDING and nothing is charged |
+
+Everything else from the requested stack is present: React Native/Expo, React Navigation, Zustand, TanStack Query, NativeWind, Next.js/Tailwind, Node/Express, PostgreSQL, JWT (Firebase ID tokens), Razorpay, FCM Admin, Google Maps links, Cloudinary signed uploads, Redis/BullMQ, Socket.IO.
+
+---
+
+## 10. Troubleshooting (beginner guide)
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `npm run db:start` can't find PostgreSQL binaries | Postgres not installed or not in expected Homebrew paths | `brew install postgresql@17` (or set `SAVIMANE_PG_BIN_DIR`), or use `docker compose up -d postgres` |
+| Backend fails to start: `ECONNREFUSED 127.0.0.1:5433` | Postgres not running | `npm run db:start` (or `docker compose up -d postgres`) |
+| Integration tests fail “Refusing to run … non-savimane_test” | `TEST_DATABASE_URL` points at dev DB | Leave it unset (default `savimane_test`) or point to a `savimane_test` database |
+| HTTP 401 from API | Missing/expired Firebase token, or backend emulator/live mode mismatch | Make sure backend and app use the same Firebase project/emulator; sign in again |
+| `503 PAYMENT_NOT_CONFIGURED` on checkout | Backend has no Razorpay keys | Expected locally — subscription stays PENDING, nothing is charged. Add `RAZORPAY_*` keys in `apps/backend/.env` for real payments |
+| Admin login says Firebase not configured | `apps/admin-dashboard/.env.local` missing | Copy `.env.local.example`, set emulator URL (local) or real web keys |
+| Delivery app login fails with “not an active delivery partner” | Emulator account not linked in `delivery_staff` | Run `npm run seed:identities` with emulator + Postgres + backend running |
+| Customer app has no login buttons / says `NOT SET UP` | `apps/customer-app/.env` missing/blank | Run `npm run firebase:setup -- --emulator --yes`, add `EXPO_PUBLIC_API_BASE_URL` for live backend, restart Expo with `--clear` |
+| Customer app ignores backend env | `EXPO_PUBLIC_*` baked into Metro bundle | Restart Expo with `--clear` / `-c` |
+| `npm run firebase:emulator` fails | Java missing or port 9099 busy | Install Java 17+, free port 9099 |
+| Native auth error `auth/native-module-missing` | Running stock Expo Go | Use a dev build: `npx expo run:android` / `npx expo run:ios` with real Firebase config files |
+| UI browser test cannot connect to Chrome | Wrong Chrome path | macOS default path expected; set `SAVIMANE_CHROME_PATH` for Stage 2/3 scripts |
+| Redis warning at backend start | Redis not running | Optional: `docker compose up -d redis`, or ignore and use manual job triggers in admin dashboard |
+
+---
+
+## 11. Where to make changes next
+
+- **Catalog data:** `packages/catalog-data/foodItems.js` / `plans.js` (then re-run `npm run backend:seed`).
+- **Backend schema:** add a new SQL migration in `apps/backend/src/db/migrations/` (migrations run in filename order).
+- **Payment/webhook rules:** `apps/backend/src/services/paymentService.js` + integration tests in `stage4_7.integration.test.js`.
+- **Order generation / jobs:** `apps/backend/src/services/subscriptionService.js`, `apps/backend/src/workers/orderWorker.js`.
+- **Delivery state machine:** `apps/backend/src/services/deliveryService.js` and `apps/delivery-app/src/utils/delivery.js`.
+- **Customer app screens/services:** `apps/customer-app/src/screens/`, `apps/customer-app/src/services/`, units in `src/__tests__/`.
+- **Admin pages:** `apps/admin-dashboard/app/*/page.jsx`, API helpers in `apps/admin-dashboard/lib/`.

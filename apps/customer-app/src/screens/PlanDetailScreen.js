@@ -1,10 +1,17 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, Pressable } from 'react-native';
+import { View, Text, ScrollView, Pressable, ActivityIndicator } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
-import { formatCurrencyINR } from '@savimane/shared-utils';
+import { formatCurrencyINR, getISODateKey } from '@savimane/shared-utils';
 import { usePreferenceStore } from '../store/usePreferenceStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { useUserStore } from '../store/useUserStore';
 import { usePlanDetail } from '../hooks/usePlanQueries';
+import { isBackendEnabled } from '../config/apiConfig';
+import { syncPreferencesToServer } from '../services/accountSync';
+import { createSubscription } from '../services/subscriptionService';
+import { payForSubscription } from '../services/checkoutService';
+import { describePaymentError } from '../services/razorpayCheckout';
 import { getCombinationLabel } from '../utils/menuFilters';
 import { cuisineLabels } from '../data/menuSchedule';
 import ScreenHeader from '../components/ScreenHeader';
@@ -23,11 +30,23 @@ export default function PlanDetailScreen({ navigation, route }) {
   const isAuthenticated = useAuthStore(
     (state) => state.status === 'authenticated'
   );
+  const profile = useUserStore((state) => state.profile);
+  const addresses = useUserStore((state) => state.addresses);
+  const selectedAddressId = useUserStore((state) => state.selectedAddressId);
+  const queryClient = useQueryClient();
+
+  const backendEnabled = isBackendEnabled();
+  const liveCheckout = isAuthenticated && backendEnabled;
 
   const { data: plan, isLoading, isError, error, refetch } =
     usePlanDetail(planId);
 
   const [showCheckoutNote, setShowCheckoutNote] = useState(false);
+  const [pendingSub, setPendingSub] = useState(null);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutStage, setCheckoutStage] = useState('');
+  const [checkoutError, setCheckoutError] = useState('');
+  const [checkoutSuccess, setCheckoutSuccess] = useState('');
 
   if (!planId) {
     return (
@@ -62,13 +81,90 @@ export default function PlanDetailScreen({ navigation, route }) {
   const handleExplicitPreferenceSwitch = () => {
     setFoodPreference(plan.diet);
     setCuisine(plan.cuisine);
+    syncPreferencesToServer();
+  };
+
+  const selectedAddress =
+    addresses.find((addr) => addr.id === selectedAddressId) || addresses[0];
+  const startDate = getISODateKey(new Date());
+
+  const handleCheckout = async () => {
+    if (checkoutBusy) return;
+    setCheckoutError('');
+    setCheckoutSuccess('');
+
+    if (!backendEnabled) {
+      setShowCheckoutNote(true);
+      return;
+    }
+    if (!selectedAddress) {
+      setCheckoutError(
+        'Add a delivery address before subscribing. Nothing was charged.'
+      );
+      return;
+    }
+    if (!plan?.id) return;
+
+    setCheckoutBusy(true);
+    try {
+      let subscription = pendingSub;
+      if (!subscription) {
+        setCheckoutStage('Saving your PENDING subscription…');
+        // Make sure the server has the same dietary preference selected here.
+        await syncPreferencesToServer();
+        subscription = await createSubscription({
+          planId: plan.id,
+          startDate,
+          addressId: selectedAddress.id,
+        });
+        setPendingSub(subscription);
+        queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+      }
+      if (subscription.status !== 'PENDING' && subscription.status !== undefined) {
+        throw new Error(
+          `This subscription is already ${String(subscription.status).toLowerCase()} and cannot be paid again.`
+        );
+      }
+
+      setCheckoutStage('Opening secure Razorpay Checkout…');
+      const { verification } = await payForSubscription({
+        subscription: { ...subscription, planName: plan.name },
+        prefill: {
+          name: profile?.name && profile.name !== 'Guest User' ? profile.name : '',
+          email: profile?.email || '',
+          contact: profile?.phone || '',
+        },
+      });
+      setCheckoutStage('Confirming the verified payment with our server…');
+      queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+      queryClient.invalidateQueries({ queryKey: ['payments'] });
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+      if (!verification || !verification.success) {
+        throw new Error(
+          'The server could not confirm this payment. Your subscription was not activated — please check Payments or contact support.'
+        );
+      }
+      setPendingSub(null);
+      setCheckoutSuccess(
+        verification.activated
+          ? `Payment verified! Your ${plan.name} subscription is now ACTIVE.`
+          : `Payment verified! Your ${plan.name} subscription has been updated.`
+      );
+    } catch (err) {
+      queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+      queryClient.invalidateQueries({ queryKey: ['payments'] });
+      setCheckoutError(describePaymentError(err));
+    } finally {
+      setCheckoutBusy(false);
+      setCheckoutStage('');
+    }
   };
 
   return (
     <View className="flex-1 bg-cream">
       <ScreenHeader
         title="Plan Details"
-        subtitle="30-day meal subscription · Stage 1 preview"
+        subtitle={`${plan.durationDays}-day meal subscription`}
       />
 
       {!matchesPreference ? (
@@ -277,68 +373,240 @@ export default function PlanDetailScreen({ navigation, route }) {
             </View>
           </View>
 
-          {/* Honest Stage 4 checkout explanation — never fake payments */}
-          <View className="bg-amber-50 border border-amber-200 rounded-3xl p-4 mt-4">
-            <View className="flex-row items-center">
-              <Ionicons
-                name="lock-closed-outline"
-                size={18}
-                color={colors.accent}
-              />
-              <Text className="ml-2 text-sm font-extrabold text-amber-900">
-                {isAuthenticated
-                  ? 'You are logged in — Checkout unlocks in Stage 4'
-                  : 'Checkout unlocks in Stage 4'}
-              </Text>
-            </View>
-            <Text className="text-xs text-amber-900/80 mt-1.5 leading-4">
-              {isAuthenticated
-                ? 'Your identity is verified with Firebase (Stage 2 complete). Payments still need backend plan records (Stage 3) and server-verified Razorpay payments (Stage 4). We never fake a payment.'
-                : 'Real subscriptions require a user account (Stage 2 — ready above), backend plan records (Stage 3) and server-verified Razorpay payments (Stage 4). Log in now if you like — checkout itself stays honestly closed until Stage 4.'}
-            </Text>
-          </View>
+          {liveCheckout ? (
+            <View className="mt-4" style={{ gap: 12 }}>
+              <View className="bg-white rounded-3xl border border-stone-200 p-4">
+                <Text className="text-base font-extrabold text-stone-900">
+                  Delivery address &amp; start date
+                </Text>
+                {selectedAddress ? (
+                  <View className="mt-3 bg-stone-50 rounded-2xl p-3.5">
+                    <View className="flex-row items-center justify-between">
+                      <Text className="text-sm font-extrabold text-stone-900">
+                        {selectedAddress.label}
+                      </Text>
+                      <Pressable
+                        testID="plan-change-address-button"
+                        accessibilityRole="button"
+                        onPress={() => navigation.navigate('Addresses')}
+                        className="bg-brand-50 rounded-full px-3 py-1"
+                      >
+                        <Text className="text-[11px] font-bold text-brand-800">
+                          Manage addresses
+                        </Text>
+                      </Pressable>
+                    </View>
+                    <Text className="text-xs text-stone-700 mt-1.5">
+                      {selectedAddress.line1}
+                      {selectedAddress.line2 ? `, ${selectedAddress.line2}` : ''}
+                    </Text>
+                    <Text className="text-xs font-semibold text-stone-800 mt-0.5">
+                      {selectedAddress.city} – {selectedAddress.pincode}
+                    </Text>
+                  </View>
+                ) : (
+                  <View
+                    testID="plan-address-required"
+                    className="mt-3 bg-amber-50 border border-amber-200 rounded-2xl p-3.5"
+                  >
+                    <Text className="text-xs font-bold text-amber-900">
+                      Add a delivery address before subscribing.
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => navigation.navigate('Addresses')}
+                      className="mt-2.5 bg-brand-800 rounded-xl py-2.5 items-center"
+                    >
+                      <Text className="text-xs font-bold text-white">
+                        Add delivery address
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+                <Text className="text-xs text-stone-600 mt-3">
+                  Start date: <Text className="font-bold">{startDate}</Text> ·{' '}
+                  {plan.durationDays} days · {formatCurrencyINR(plan.monthlyPrice)}
+                </Text>
+                <Text className="text-[11px] text-stone-500 mt-1 leading-4">
+                  Your subscription is created as PENDING. It only becomes ACTIVE
+                  after Razorpay payment is verified and captured on our server.
+                </Text>
+              </View>
 
-          <Pressable
-            testID="plan-checkout-button"
-            accessibilityRole="button"
-            onPress={() => setShowCheckoutNote(true)}
-            className="mt-4 bg-brand-800 rounded-2xl py-4 items-center flex-row justify-center"
-          >
-            <Ionicons name="shield-checkmark-outline" size={18} color="#FFFFFF" />
-            <Text className="ml-2 text-base font-bold text-white">
-              Subscribe · Available in Stage 4
-            </Text>
-          </Pressable>
-
-          {showCheckoutNote ? (
-            <View
-              testID="checkout-honesty-note"
-              className="mt-3 bg-white border border-stone-300 rounded-2xl p-4"
-            >
-              <Text className="text-sm font-bold text-stone-900">
-                Payment is not connected yet — by design.
-              </Text>
-              <Text className="text-xs text-stone-600 mt-1 leading-4">
-                Nothing was charged and no fake order was created. Once Stage 4 is
-                built, this button will start Razorpay Checkout and your plan will
-                only activate after our backend verifies the payment signature.
-              </Text>
-              {!isAuthenticated ? (
-                <Pressable
-                  testID="plan-checkout-login-button"
-                  accessibilityRole="button"
-                  onPress={() =>
-                    navigation.navigate('Login', { returnTo: 'PlansTab' })
-                  }
-                  className="mt-3 bg-brand-800 rounded-xl py-2.5 items-center"
+              {checkoutSuccess ? (
+                <View
+                  testID="plan-checkout-success"
+                  className="bg-green-50 border border-green-300 rounded-3xl p-4"
                 >
-                  <Text className="text-xs font-bold text-white">
-                    Log in with Phone OTP or Google
+                  <View className="flex-row items-center">
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={20}
+                      color={colors.primary}
+                    />
+                    <Text className="ml-2 flex-1 text-sm font-extrabold text-green-900">
+                      {checkoutSuccess}
+                    </Text>
+                  </View>
+                  <Pressable
+                    testID="plan-checkout-view-subscriptions"
+                    accessibilityRole="button"
+                    onPress={() => navigation.navigate('Subscriptions')}
+                    className="mt-3 bg-brand-800 rounded-xl py-2.5 items-center"
+                  >
+                    <Text className="text-xs font-bold text-white">
+                      View my subscriptions
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <Pressable
+                  testID="plan-checkout-button"
+                  accessibilityRole="button"
+                  disabled={checkoutBusy}
+                  onPress={handleCheckout}
+                  className={`rounded-2xl py-4 items-center flex-row justify-center ${
+                    checkoutBusy ? 'bg-brand-600' : 'bg-brand-800'
+                  }`}
+                >
+                  {checkoutBusy ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Ionicons
+                      name="shield-checkmark-outline"
+                      size={18}
+                      color="#FFFFFF"
+                    />
+                  )}
+                  <Text className="ml-2 text-base font-bold text-white">
+                    {checkoutBusy
+                      ? 'Processing…'
+                      : pendingSub
+                        ? `Retry payment · ${formatCurrencyINR(plan.monthlyPrice)}`
+                        : `Subscribe & Pay · ${formatCurrencyINR(plan.monthlyPrice)}`}
                   </Text>
                 </Pressable>
+              )}
+
+              {checkoutBusy && checkoutStage ? (
+                <Text
+                  testID="plan-checkout-stage"
+                  className="text-xs text-stone-600 text-center"
+                >
+                  {checkoutStage}
+                </Text>
+              ) : null}
+
+              {checkoutError ? (
+                <View
+                  testID="plan-checkout-error"
+                  className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5"
+                >
+                  <Text className="text-xs font-bold text-amber-900">
+                    {checkoutError}
+                  </Text>
+                  {pendingSub ? (
+                    <Pressable
+                      testID="plan-checkout-pending-link"
+                      accessibilityRole="button"
+                      onPress={() => navigation.navigate('Subscriptions')}
+                      className="mt-2.5 self-start bg-white border border-amber-300 rounded-xl px-3 py-1.5"
+                    >
+                      <Text className="text-[11px] font-bold text-amber-900">
+                        View pending subscription
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {pendingSub && !checkoutBusy && !checkoutSuccess ? (
+                <Text className="text-[11px] text-stone-500 text-center">
+                  Subscription {String(pendingSub.id).slice(0, 8)}… is saved as
+                  PENDING. No charge happens until Razorpay confirms payment.
+                </Text>
               ) : null}
             </View>
-          ) : null}
+          ) : (
+            <>
+              {/* Honest checkout explanation — never fake payments */}
+              <View className="bg-amber-50 border border-amber-200 rounded-3xl p-4 mt-4">
+                <View className="flex-row items-center">
+                  <Ionicons
+                    name="lock-closed-outline"
+                    size={18}
+                    color={colors.accent}
+                  />
+                  <Text className="ml-2 text-sm font-extrabold text-amber-900">
+                    {isAuthenticated
+                      ? 'Backend is not connected in this build'
+                      : 'Sign in to subscribe with Razorpay'}
+                  </Text>
+                </View>
+                <Text className="text-xs text-amber-900/80 mt-1.5 leading-4">
+                  {isAuthenticated
+                    ? 'Live subscriptions and server-verified Razorpay payments need EXPO_PUBLIC_API_BASE_URL pointing at the SaviMane API. We never fake a payment — nothing is charged while the backend is disconnected.'
+                    : 'Subscriptions are created on our server and activate only after a Razorpay payment is verified server-side. Log in to continue; guest checkout never charges anything.'}
+                </Text>
+              </View>
+
+              <Pressable
+                testID="plan-checkout-button"
+                accessibilityRole="button"
+                onPress={() => {
+                  if (liveCheckout) {
+                    handleCheckout();
+                    return;
+                  }
+                  setShowCheckoutNote(true);
+                }}
+                className="mt-4 bg-brand-800 rounded-2xl py-4 items-center flex-row justify-center"
+              >
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={18}
+                  color="#FFFFFF"
+                />
+                <Text className="ml-2 text-base font-bold text-white">
+                  {isAuthenticated
+                    ? 'Subscribe · Backend setup needed'
+                    : 'Subscribe · Login required'}
+                </Text>
+              </Pressable>
+
+              {showCheckoutNote ? (
+                <View
+                  testID="checkout-honesty-note"
+                  className="mt-3 bg-white border border-stone-300 rounded-2xl p-4"
+                >
+                  <Text className="text-sm font-bold text-stone-900">
+                    {isAuthenticated
+                      ? 'Backend not connected — nothing was charged.'
+                      : 'Payment is not connected for guests — by design.'}
+                  </Text>
+                  <Text className="text-xs text-stone-600 mt-1 leading-4">
+                    {isAuthenticated
+                      ? 'Nothing was charged and no fake order was created. Set EXPO_PUBLIC_API_BASE_URL and sign in to create a PENDING subscription and pay with server-verified Razorpay Checkout.'
+                      : 'Nothing was charged and no fake order was created. Log in with a real account to create a PENDING subscription and pay through server-verified Razorpay Checkout.'}
+                  </Text>
+                  {!isAuthenticated ? (
+                    <Pressable
+                      testID="plan-checkout-login-button"
+                      accessibilityRole="button"
+                      onPress={() =>
+                        navigation.navigate('Login', { returnTo: 'PlansTab' })
+                      }
+                      className="mt-3 bg-brand-800 rounded-xl py-2.5 items-center"
+                    >
+                      <Text className="text-xs font-bold text-white">
+                        Log in with Phone OTP or Google
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+            </>
+          )}
 
           <Pressable
             accessibilityRole="button"

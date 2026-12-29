@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,11 +8,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { formatDate } from '@savimane/shared-utils';
+import { formatDate, getISODateKey } from '@savimane/shared-utils';
 import { usePreferenceStore } from '../store/usePreferenceStore';
 import { useUserStore } from '../store/useUserStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { isBackendEnabled } from '../config/apiConfig';
 import { useDailyMenu } from '../hooks/useMenuQueries';
+import { useSocket } from '../hooks/useSocket';
+import { useSubscriptions, useOrders } from '../hooks/useSubscriptionQueries';
+import { useAddressMutations } from '../hooks/useAccountQueries';
 import { filterFoodItems, getCombinationLabel } from '../utils/menuFilters';
 import { sampleSubscription } from '../data/sampleProfile';
 import PreferenceSelector from '../components/PreferenceSelector';
@@ -32,9 +36,14 @@ export default function HomeScreen({ navigation }) {
   );
   const addresses = useUserStore((state) => state.addresses);
   const selectedAddressId = useUserStore((state) => state.selectedAddressId);
-  const selectAddress = useUserStore((state) => state.selectAddress);
+  const selectAddressLocal = useUserStore((state) => state.selectAddress);
+
+  const backendEnabled = isBackendEnabled();
+  const live = isAuthenticated && backendEnabled;
+  const today = getISODateKey(new Date());
 
   const [addressPickerOpen, setAddressPickerOpen] = useState(false);
+  const [addressError, setAddressError] = useState('');
 
   const {
     data: todayMenu,
@@ -45,20 +54,91 @@ export default function HomeScreen({ navigation }) {
     isRefetching,
   } = useDailyMenu(0);
 
+  const subscriptionsQuery = useSubscriptions({ enabled: live });
+  const ordersQuery = useOrders(today, { enabled: live });
+  const { selectAddress: selectAddressServer } = useAddressMutations();
+
+  const refetchOrders = ordersQuery.refetch;
+  const handleRealtimeUpdate = useCallback(() => {
+    if (live) refetchOrders();
+  }, [live, refetchOrders]);
+
+  // Socket.IO for real-time order status and tracking.
+  const { joinOrderRoom, leaveOrderRoom } = useSocket({
+    onOrderStatus: handleRealtimeUpdate,
+    onTrackingUpdate: handleRealtimeUpdate,
+  });
+
+  const realOrders = live ? ordersQuery.data || [] : [];
+  // Stable string key avoids re-subscribing on every render from a fresh array.
+  const orderIdsKey = realOrders.map((order) => order.id).join(',');
+  useEffect(() => {
+    if (!live || !orderIdsKey) return undefined;
+    const ids = orderIdsKey.split(',');
+    ids.forEach((id) => joinOrderRoom(id));
+    return () => ids.forEach((id) => leaveOrderRoom(id));
+  }, [live, orderIdsKey, joinOrderRoom, leaveOrderRoom]);
+
   const firstName = (profile?.name || 'Foodie').split(' ')[0];
   const selectedAddress =
     addresses.find((addr) => addr.id === selectedAddressId) || addresses[0];
 
   const combinationLabel = getCombinationLabel(foodPreference, cuisine);
   const daysUsed = sampleSubscription.totalDays - sampleSubscription.daysRemaining;
-  const progressPercent = Math.round(
+  const sampleProgressPercent = Math.round(
     (daysUsed / sampleSubscription.totalDays) * 100
   );
 
-  const handleSelectAddress = (addressId) => {
-    selectAddress(addressId);
+  const subscriptions = live ? subscriptionsQuery.data || [] : [];
+  const activeSubscription = subscriptions.find((sub) => sub.status === 'ACTIVE');
+  const pendingSubscription = subscriptions.find((sub) => sub.status === 'PENDING');
+  const featuredSubscription =
+    activeSubscription || pendingSubscription || subscriptions[0] || null;
+  const liveSubscriptionTitle = activeSubscription
+    ? activeSubscription.planName || 'Active plan'
+    : pendingSubscription
+      ? pendingSubscription.planName || 'Pending plan'
+      : 'No active subscription';
+  const liveSubscriptionNote = activeSubscription
+    ? 'Active · meals scheduled daily'
+    : pendingSubscription
+      ? 'Payment pending · pay to activate'
+      : 'Choose a plan to start your meal subscription';
+  const liveProgressPercent =
+    activeSubscription && activeSubscription.totalMeals > 0
+      ? Math.round(
+          (activeSubscription.mealsDelivered / activeSubscription.totalMeals) * 100
+        )
+      : 0;
+
+  const handleSelectAddress = async (addressId) => {
     setAddressPickerOpen(false);
+    if (!live) {
+      selectAddressLocal(addressId);
+      return;
+    }
+    setAddressError('');
+    try {
+      await selectAddressServer.mutateAsync(addressId);
+    } catch (err) {
+      setAddressError(
+        err?.message || 'Could not update your delivery address. Please try again.'
+      );
+    }
   };
+
+  const handleRefresh = () => {
+    refetch();
+    if (live) {
+      subscriptionsQuery.refetch();
+      ordersQuery.refetch();
+    }
+  };
+
+  const isRefreshing = Boolean(
+    (isRefetching && !isLoading) ||
+      (live && (subscriptionsQuery.isRefetching || ordersQuery.isRefetching))
+  );
 
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-cream">
@@ -67,8 +147,8 @@ export default function HomeScreen({ navigation }) {
         contentContainerStyle={{ paddingBottom: 32 }}
         refreshControl={
           <RefreshControl
-            refreshing={Boolean(isRefetching && !isLoading)}
-            onRefresh={() => refetch()}
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
             tintColor={colors.primary}
           />
         }
@@ -147,9 +227,21 @@ export default function HomeScreen({ navigation }) {
                 What’s cooking in your kitchen today?
               </Text>
             </View>
-            <View className="bg-green-100 rounded-full px-2.5 py-1">
-              <Text className="text-[10px] font-bold text-green-800">
-                STAGE 2 · AUTH LIVE
+            <View
+              className={`rounded-full px-2.5 py-1 ${
+                live ? 'bg-green-100' : 'bg-amber-100'
+              }`}
+            >
+              <Text
+                className={`text-[10px] font-bold ${
+                  live ? 'text-green-800' : 'text-amber-800'
+                }`}
+              >
+                {live
+                  ? 'LIVE ACCOUNT'
+                  : isAuthenticated
+                    ? 'FIREBASE AUTH'
+                    : 'BROWSING AS GUEST'}
               </Text>
             </View>
           </View>
@@ -159,7 +251,7 @@ export default function HomeScreen({ navigation }) {
             <PreferenceSelector />
           </View>
 
-          {/* 2. Subscription status (clearly labelled sample) */}
+          {/* 2. Subscription status: live account data OR clearly-labelled sample */}
           <View
             testID="subscription-status-card"
             className="bg-white rounded-3xl border border-stone-200 p-4 mt-4"
@@ -182,68 +274,210 @@ export default function HomeScreen({ navigation }) {
                   Subscription status
                 </Text>
               </View>
-              <View className="bg-amber-100 rounded-full px-2.5 py-0.5">
-                <Text className="text-[10px] font-bold text-amber-800">
-                  SAMPLE DATA
-                </Text>
-              </View>
-            </View>
-
-            <View className="flex-row items-center justify-between mt-3">
-              <View>
-                <Text className="text-lg font-extrabold text-brand-900">
-                  {sampleSubscription.planName}
-                </Text>
-                <View className="flex-row items-center mt-1">
-                  <View className="w-2 h-2 rounded-full bg-green-500 mr-1.5" />
-                  <Text className="text-xs font-bold text-green-700">
-                    Active (sample preview)
+              {live ? (
+                <View
+                  className={`rounded-full px-2.5 py-0.5 ${
+                    activeSubscription
+                      ? 'bg-green-100'
+                      : pendingSubscription
+                        ? 'bg-amber-100'
+                        : 'bg-stone-100'
+                  }`}
+                >
+                  <Text
+                    className={`text-[10px] font-bold ${
+                      activeSubscription
+                        ? 'text-green-800'
+                        : pendingSubscription
+                          ? 'text-amber-800'
+                          : 'text-stone-700'
+                    }`}
+                  >
+                    {activeSubscription
+                      ? 'ACTIVE'
+                      : pendingSubscription
+                        ? 'PENDING'
+                        : 'NO PLAN'}
                   </Text>
                 </View>
-              </View>
-              <Pressable
-                testID="home-view-plans-button"
-                accessibilityRole="button"
-                onPress={() => navigation.navigate('PlansTab')}
-                className="bg-brand-50 rounded-xl px-3 py-2 flex-row items-center"
-              >
-                <Text className="text-xs font-bold text-brand-800 mr-1">
-                  View plans
-                </Text>
-                <Ionicons
-                  name="chevron-forward"
-                  size={14}
-                  color={colors.primary}
-                />
-              </Pressable>
+              ) : (
+                <View className="bg-amber-100 rounded-full px-2.5 py-0.5">
+                  <Text className="text-[10px] font-bold text-amber-800">
+                    SAMPLE DATA
+                  </Text>
+                </View>
+              )}
             </View>
 
-            <View className="mt-4">
-              <View className="flex-row justify-between mb-1.5">
-                <Text className="text-xs font-semibold text-stone-600">
-                  {sampleSubscription.daysRemaining} of{' '}
-                  {sampleSubscription.totalDays} days remaining
-                </Text>
-                <Text className="text-xs font-semibold text-stone-600">
-                  {sampleSubscription.mealsDelivered}/
-                  {sampleSubscription.totalMeals} meals delivered
-                </Text>
-              </View>
-              <View className="h-2.5 bg-stone-100 rounded-full overflow-hidden">
-                <View
-                  className="h-full bg-brand-600 rounded-full"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </View>
-              <Text className="text-xs text-stone-500 mt-2">
-                Renews on {sampleSubscription.renewsOn} · Sample data only; real
-                subscriptions activate in Stage 4.
-              </Text>
-            </View>
+            {live ? (
+              subscriptionsQuery.isLoading ? (
+                <View className="mt-3 flex-row items-center">
+                  <Text className="text-xs text-stone-500">
+                    Loading your subscriptions…
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View className="flex-row items-center justify-between mt-3">
+                    <View className="flex-1 pr-2">
+                      <Text className="text-lg font-extrabold text-brand-900">
+                        {liveSubscriptionTitle}
+                      </Text>
+                      <View className="flex-row items-center mt-1">
+                        <View
+                          className={`w-2 h-2 rounded-full mr-1.5 ${
+                            activeSubscription
+                              ? 'bg-green-500'
+                              : pendingSubscription
+                                ? 'bg-amber-500'
+                                : 'bg-stone-400'
+                          }`}
+                        />
+                        <Text className="text-xs font-bold text-stone-700">
+                          {subscriptionsQuery.isError
+                            ? 'Could not refresh subscription'
+                            : liveSubscriptionNote}
+                        </Text>
+                      </View>
+                    </View>
+                    <Pressable
+                      testID="home-view-plans-button"
+                      accessibilityRole="button"
+                      onPress={() => navigation.navigate('PlansTab')}
+                      className="bg-brand-50 rounded-xl px-3 py-2 flex-row items-center"
+                    >
+                      <Text className="text-xs font-bold text-brand-800 mr-1">
+                        View plans
+                      </Text>
+                      <Ionicons
+                        name="chevron-forward"
+                        size={14}
+                        color={colors.primary}
+                      />
+                    </Pressable>
+                  </View>
+
+                  {activeSubscription ? (
+                    <View className="mt-4">
+                      <View className="flex-row justify-between mb-1.5">
+                        <Text className="text-xs font-semibold text-stone-600">
+                          {activeSubscription.mealsDelivered} of{' '}
+                          {activeSubscription.totalMeals} meals delivered
+                        </Text>
+                        <Text className="text-xs font-semibold text-stone-600">
+                          {activeSubscription.startDate} –{' '}
+                          {activeSubscription.endDate}
+                        </Text>
+                      </View>
+                      <View className="h-2.5 bg-stone-100 rounded-full overflow-hidden">
+                        <View
+                          className="h-full bg-brand-600 rounded-full"
+                          style={{ width: `${liveProgressPercent}%` }}
+                        />
+                      </View>
+                      <Pressable
+                        testID="home-manage-subscriptions-button"
+                        accessibilityRole="button"
+                        onPress={() => navigation.navigate('Subscriptions')}
+                        className="mt-3 self-start bg-brand-50 rounded-xl px-3 py-1.5"
+                      >
+                        <Text className="text-xs font-bold text-brand-800">
+                          Manage subscriptions
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : pendingSubscription ? (
+                    <Pressable
+                      testID="home-pay-pending-button"
+                      accessibilityRole="button"
+                      onPress={() => navigation.navigate('Subscriptions')}
+                      className="mt-3 bg-brand-800 rounded-xl py-2.5 items-center"
+                    >
+                      <Text className="text-xs font-bold text-white">
+                        Pay now to activate
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Text className="text-xs text-stone-500 mt-2 leading-4">
+                      Subscribe to a plan and pay through Razorpay. Plans activate
+                      only after server-side payment verification.
+                    </Text>
+                  )}
+                </>
+              )
+            ) : (
+              <>
+                <View className="flex-row items-center justify-between mt-3">
+                  <View>
+                    <Text className="text-lg font-extrabold text-brand-900">
+                      {sampleSubscription.planName}
+                    </Text>
+                    <View className="flex-row items-center mt-1">
+                      <View className="w-2 h-2 rounded-full bg-green-500 mr-1.5" />
+                      <Text className="text-xs font-bold text-green-700">
+                        Active (sample preview)
+                      </Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    testID="home-view-plans-button"
+                    accessibilityRole="button"
+                    onPress={() => navigation.navigate('PlansTab')}
+                    className="bg-brand-50 rounded-xl px-3 py-2 flex-row items-center"
+                  >
+                    <Text className="text-xs font-bold text-brand-800 mr-1">
+                      View plans
+                    </Text>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={14}
+                      color={colors.primary}
+                    />
+                  </Pressable>
+                </View>
+
+                <View className="mt-4">
+                  <View className="flex-row justify-between mb-1.5">
+                    <Text className="text-xs font-semibold text-stone-600">
+                      {sampleSubscription.daysRemaining} of{' '}
+                      {sampleSubscription.totalDays} days remaining
+                    </Text>
+                    <Text className="text-xs font-semibold text-stone-600">
+                      {sampleSubscription.mealsDelivered}/
+                      {sampleSubscription.totalMeals} meals delivered
+                    </Text>
+                  </View>
+                  <View className="h-2.5 bg-stone-100 rounded-full overflow-hidden">
+                    <View
+                      className="h-full bg-brand-600 rounded-full"
+                      style={{ width: `${sampleProgressPercent}%` }}
+                    />
+                  </View>
+                  <Text className="text-xs text-stone-500 mt-2">
+                    Renews on {sampleSubscription.renewsOn} · Sample data only;
+                    log in with the backend connected for your real subscription.
+                  </Text>
+                </View>
+              </>
+            )}
           </View>
 
           {/* 3. Delivery status with 5-stage tracker */}
-          <DeliveryTracker />
+          <DeliveryTracker
+            orders={realOrders}
+            live={live}
+            loading={live && ordersQuery.isLoading}
+            error={
+              live && ordersQuery.isError
+                ? ordersQuery.error?.message ||
+                  'Could not load today’s deliveries.'
+                : ''
+            }
+            onRetry={() => ordersQuery.refetch()}
+            onOpenOrder={(orderId) =>
+              navigation.navigate('OrderDetail', { orderId })
+            }
+          />
 
           {/* 4. Saved delivery address */}
           <View
@@ -261,22 +495,42 @@ export default function HomeScreen({ navigation }) {
                   Delivery address
                 </Text>
               </View>
-              <Pressable
-                testID="toggle-address-picker"
-                accessibilityRole="button"
-                onPress={() => setAddressPickerOpen((open) => !open)}
-                className="flex-row items-center"
-              >
-                <Text className="text-xs font-bold text-brand-700 mr-1">
-                  {addressPickerOpen ? 'Close' : 'Change'}
-                </Text>
-                <Ionicons
-                  name={addressPickerOpen ? 'chevron-up' : 'chevron-down'}
-                  size={14}
-                  color={colors.primary}
-                />
-              </Pressable>
+              <View className="flex-row items-center" style={{ gap: 10 }}>
+                <Pressable
+                  testID="manage-addresses-button"
+                  accessibilityRole="button"
+                  onPress={() => navigation.navigate('Addresses')}
+                >
+                  <Text className="text-xs font-bold text-brand-700">Manage</Text>
+                </Pressable>
+                {addresses.length > 0 ? (
+                  <Pressable
+                    testID="toggle-address-picker"
+                    accessibilityRole="button"
+                    onPress={() => setAddressPickerOpen((open) => !open)}
+                    className="flex-row items-center"
+                  >
+                    <Text className="text-xs font-bold text-brand-700 mr-1">
+                      {addressPickerOpen ? 'Close' : 'Change'}
+                    </Text>
+                    <Ionicons
+                      name={addressPickerOpen ? 'chevron-up' : 'chevron-down'}
+                      size={14}
+                      color={colors.primary}
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
             </View>
+
+            {addressError ? (
+              <Text
+                testID="home-address-error"
+                className="text-xs text-red-600 mt-2"
+              >
+                {addressError}
+              </Text>
+            ) : null}
 
             {selectedAddress ? (
               <View className="mt-3 bg-stone-50 rounded-2xl p-3.5">
@@ -287,7 +541,9 @@ export default function HomeScreen({ navigation }) {
                     </Text>
                   </View>
                   <Text className="ml-2 text-xs text-stone-500">
-                    Default delivery address
+                    {live && !selectedAddress.isDefault
+                      ? 'Selected delivery address'
+                      : 'Default delivery address'}
                   </Text>
                 </View>
                 <Text className="text-sm font-semibold text-stone-800 mt-2">
@@ -300,10 +556,29 @@ export default function HomeScreen({ navigation }) {
                   {selectedAddress.city} – {selectedAddress.pincode}
                 </Text>
                 <Text className="text-[11px] text-stone-500 mt-1">
-                  Landmark: {selectedAddress.landmark}
+                  Landmark: {selectedAddress.landmark || 'Not specified'}
                 </Text>
               </View>
-            ) : null}
+            ) : (
+              <View className="mt-3 bg-amber-50 border border-amber-200 rounded-2xl p-3.5">
+                <Text className="text-xs font-bold text-amber-900">
+                  No delivery address saved yet
+                </Text>
+                <Text className="text-[11px] text-amber-900/80 mt-1 leading-4">
+                  Add an address to receive meals and subscribe to a plan.
+                </Text>
+                <Pressable
+                  testID="home-add-address-button"
+                  accessibilityRole="button"
+                  onPress={() => navigation.navigate('Addresses')}
+                  className="mt-2.5 self-start bg-brand-800 rounded-xl px-3 py-1.5"
+                >
+                  <Text className="text-[11px] font-bold text-white">
+                    Add delivery address
+                  </Text>
+                </Pressable>
+              </View>
+            )}
 
             {addressPickerOpen ? (
               <View className="mt-3" style={{ gap: 8 }}>
@@ -343,6 +618,43 @@ export default function HomeScreen({ navigation }) {
                 })}
               </View>
             ) : null}
+          </View>
+
+          {/* Quick links to account history */}
+          <View className="flex-row mt-4" style={{ gap: 8 }}>
+            {[
+              {
+                label: 'Orders',
+                icon: 'receipt-outline',
+                screen: 'Orders',
+                testID: 'home-orders-button',
+              },
+              {
+                label: 'Subscriptions',
+                icon: 'card-outline',
+                screen: 'Subscriptions',
+                testID: 'home-subscriptions-button',
+              },
+              {
+                label: 'Notifications',
+                icon: 'notifications-outline',
+                screen: 'Notifications',
+                testID: 'home-notifications-button',
+              },
+            ].map((link) => (
+              <Pressable
+                key={link.screen}
+                testID={link.testID}
+                accessibilityRole="button"
+                onPress={() => navigation.navigate(link.screen)}
+                className="flex-1 bg-white border border-stone-200 rounded-2xl py-3 items-center"
+              >
+                <Ionicons name={link.icon} size={19} color={colors.primary} />
+                <Text className="text-[11px] font-bold text-stone-700 mt-1">
+                  {link.label}
+                </Text>
+              </Pressable>
+            ))}
           </View>
 
           {/* 5. Today's Breakfast, Lunch and Dinner */}
@@ -445,9 +757,12 @@ export default function HomeScreen({ navigation }) {
             <Ionicons name="arrow-forward" size={20} color="#FEF3C7" />
           </Pressable>
 
-          <Text className="text-center text-[11px] text-stone-400 mt-5">
-            SaviMane Stage 2 · Login is real Firebase Auth; menus, subscription
-            and delivery statuses are local sample data.
+          <Text className="text-center text-[11px] text-stone-400 mt-5 leading-4">
+            {live
+              ? 'Signed in with Firebase · subscriptions, delivery and account data are live from the SaviMane API.'
+              : isAuthenticated
+                ? 'Signed in with Firebase. Backend is not connected in this build — menus, subscription and delivery cards show local sample data.'
+                : 'SaviMane · Login is real Firebase Auth; menus, subscription and delivery statuses are local sample data.'}
           </Text>
         </View>
       </ScrollView>

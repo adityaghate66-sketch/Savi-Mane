@@ -8,6 +8,7 @@ import './global.css';
 import AppNavigator from './src/navigation/AppNavigator';
 import { queryClient } from './src/store/queryClient';
 import { useAuthStore } from './src/store/useAuthStore';
+import { useAccountSync } from './src/hooks/useAccountSync';
 import { colors } from './src/theme/colors';
 
 /**
@@ -22,6 +23,11 @@ import { colors } from './src/theme/colors';
  * sessions (restored from localStorage / native storage) are reflected in
  * Zustand before Splash finishes navigating.
  */
+function AccountSyncBridge() {
+  useAccountSync();
+  return null;
+}
+
 export default function App() {
   useEffect(() => {
     useAuthStore.getState().startAuthListener();
@@ -32,6 +38,7 @@ export default function App() {
       <SafeAreaProvider>
         <QueryClientProvider client={queryClient}>
           <StatusBar style="dark" backgroundColor={colors.background} />
+          <AccountSyncBridge />
           <AppNavigator />
         </QueryClientProvider>
       </SafeAreaProvider>

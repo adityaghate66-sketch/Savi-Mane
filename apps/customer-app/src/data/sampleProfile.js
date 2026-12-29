@@ -1,4 +1,4 @@
-const { FOOD_PREFERENCES, MEAL_TYPES } = require('@savimane/constants');
+const { FOOD_PREFERENCES, MEAL_TYPES, SUPPORT_TICKET_CATEGORIES } = require('@savimane/constants');
 
 const sampleCustomer = {
   name: 'Aarav Sharma',
@@ -75,7 +75,7 @@ const DELIVERY_STEPS = [
   'Delivered',
 ];
 
-const supportCategories = ['All', 'Plans', 'Delivery', 'Payment', 'Preferences'];
+const supportCategories = ['All', ...SUPPORT_TICKET_CATEGORIES];
 
 const sampleFaqs = [
   {
@@ -104,7 +104,7 @@ const sampleFaqs = [
     category: 'Plans',
     question: 'When do I see my real active subscription?',
     answer:
-      'Stage 1 shows a clearly labelled sample subscription for UI testing. Real subscriptions activate in Stage 3 and Stage 4 after verified Razorpay payment on our backend.',
+      'Your profile, preferences, addresses, favorites and support tickets sync to our PostgreSQL backend in Stage 3. Real subscriptions activate in Stage 4 after verified Razorpay payment.',
   },
   {
     id: 'faq-5',

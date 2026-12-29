@@ -28,6 +28,14 @@ const AUTH_PROVIDERS = {
 
 const DEFAULT_COUNTRY_CODE = '+91';
 
+// Stage 3: Support ticket categories shared by API validation and Support UI.
+const SUPPORT_TICKET_CATEGORIES = [
+  'Plans',
+  'Delivery',
+  'Payment',
+  'Preferences',
+];
+
 const OTP_CONFIG = {
   LENGTH: 6,
   RESEND_COOLDOWN_SECONDS: 30,
@@ -41,4 +49,5 @@ module.exports = {
   AUTH_PROVIDERS,
   DEFAULT_COUNTRY_CODE,
   OTP_CONFIG,
+  SUPPORT_TICKET_CATEGORIES,
 };

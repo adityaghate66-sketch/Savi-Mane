@@ -3,4 +3,9 @@ const { withNativeWind } = require('nativewind/metro');
 
 const config = getDefaultConfig(__dirname);
 
-module.exports = withNativeWind(config, { input: './global.css' });
+// JavaScript-only project: stop NativeWind from generating nativewind-env.d.ts
+// (a TypeScript declaration file) on Expo start / expo-doctor runs.
+module.exports = withNativeWind(config, {
+  input: './global.css',
+  disableTypeScriptGeneration: true,
+});

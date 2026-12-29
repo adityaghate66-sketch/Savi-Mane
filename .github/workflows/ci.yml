@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests-and-builds:
+    name: Unit tests + admin build + customer web export
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Customer app unit tests (25 tests)
+        run: npm run customer:test
+
+      - name: Backend unit tests (9 tests)
+        run: npm run backend:test
+
+      - name: Delivery app unit tests (7 tests)
+        run: npm run delivery:test
+
+      - name: Admin dashboard production build
+        run: npm run admin:build
+        env:
+          NEXT_PUBLIC_API_BASE_URL: http://localhost:4000/api
+
+      - name: Customer app web export (honest unconfigured/sample mode)
+        run: npm run customer:export
+
+  backend-integration:
+    name: Backend integration tests (real Postgres + Firebase Auth Emulator)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: savimane
+          POSTGRES_PASSWORD: savimane_local_dev
+          POSTGRES_DB: savimane_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U savimane -d savimane_test -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://savimane:savimane_local_dev@127.0.0.1:5433/savimane_test
+      FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java 17 (required by Firebase Auth Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Run backend integration tests against real Postgres + Auth Emulator
+        run: >-
+          npx firebase emulators:exec --only auth --project demo-savimane
+          "npm run backend:test:integration"

@@ -23,6 +23,17 @@ function currentMonthYearLabel() {
   });
 }
 
+function captureGuestSnapshot(state) {
+  return {
+    profile: { ...guestProfile, ...state.profile },
+    addresses: state.addresses,
+    selectedAddressId: state.selectedAddressId,
+    favorites: state.favorites,
+    notificationsEnabled: state.notificationsEnabled,
+    supportTickets: state.supportTickets,
+  };
+}
+
 export const useUserStore = create(
   persist(
     (set, get) => ({
@@ -32,6 +43,9 @@ export const useUserStore = create(
       favorites: [],
       notificationsEnabled: true,
       supportTickets: [],
+      guestSnapshot: null,
+      cloudSynced: false,
+      cloudSyncError: '',
 
       updateProfile: (updates) =>
         set((state) => ({
@@ -49,41 +63,118 @@ export const useUserStore = create(
           !previous.isGuestProfile &&
           (previous.uid ? previous.uid === sessionUser.uid : false);
 
-        const fallbackName = sessionUser.phoneNumber
-          ? 'Foodie'
-          : 'SaviMane Member';
+        set((state) => {
+          const snapshotSource =
+            !sameUserProfile && !state.guestSnapshot && previous.isGuestProfile
+              ? captureGuestSnapshot(state)
+              : state.guestSnapshot;
+
+          const fallbackName = sessionUser.phoneNumber
+            ? 'Foodie'
+            : 'SaviMane Member';
+
+          return {
+            guestSnapshot: snapshotSource || null,
+            cloudSynced: false,
+            cloudSyncError: '',
+            profile: {
+              ...state.profile,
+              uid: sessionUser.uid,
+              name:
+                sessionUser.displayName ||
+                (sameUserProfile &&
+                previous.name &&
+                previous.name !== 'Guest User'
+                  ? previous.name
+                  : fallbackName),
+              email: sessionUser.email || '',
+              phone: sessionUser.phoneNumber || '',
+              photoURL: sessionUser.photoURL || null,
+              memberSince:
+                sameUserProfile && previous.memberSince
+                  ? previous.memberSince
+                  : currentMonthYearLabel(),
+              isGuestProfile: false,
+            },
+          };
+        });
+      },
+
+      /**
+       * Applies the authoritative account snapshot returned by
+       * POST /api/me/bootstrap or GET /api/me.
+       */
+      applyServerSnapshot: (snapshot) => {
+        if (!snapshot || !snapshot.user) return;
+        const user = snapshot.user;
+        const addresses = Array.isArray(snapshot.addresses)
+          ? snapshot.addresses
+          : [];
+        const selectedAddressId =
+          user.selectedAddressId ||
+          (addresses.find((a) => a.isDefault) || {}).id ||
+          (addresses[0] || {}).id ||
+          null;
 
         set((state) => ({
           profile: {
             ...state.profile,
-            uid: sessionUser.uid,
-            name:
-              sessionUser.displayName ||
-              (sameUserProfile && previous.name && previous.name !== 'Guest User'
-                ? previous.name
-                : fallbackName),
-            email: sessionUser.email || '',
-            phone: sessionUser.phoneNumber || '',
-            photoURL: sessionUser.photoURL || null,
-            memberSince: sameUserProfile && previous.memberSince
-              ? previous.memberSince
-              : currentMonthYearLabel(),
+            uid: user.uid || state.profile.uid,
+            name: user.name || user.displayName || state.profile.name,
+            email: user.email || '',
+            phone: user.phone || '',
+            memberSince: user.memberSince || state.profile.memberSince,
             isGuestProfile: false,
           },
+          addresses,
+          selectedAddressId,
+          favorites: Array.isArray(snapshot.favorites)
+            ? snapshot.favorites
+            : [],
+          notificationsEnabled: user.notificationsEnabled !== false,
+          supportTickets: Array.isArray(snapshot.supportTickets)
+            ? snapshot.supportTickets
+            : [],
+          cloudSynced: true,
+          cloudSyncError: '',
         }));
       },
 
+      setCloudSyncError: (message) =>
+        set({ cloudSyncError: message || '' }),
+
       /**
        * Restores guest profile identity on logout so User A's name/email/phone
-       * never leak to someone else using the same device.
-       * Device-local favorites, addresses and preferences are preserved.
+       * never leak to someone else using the same device. The pre-login guest
+       * snapshot (addresses, favorites, preferences, tickets) is restored too.
        */
       clearAuthenticatedUser: () =>
-        set(() => ({
-          profile: { ...guestProfile },
-          // Favorites, addresses and food preferences are device-local choices;
-          // they stay intact across logout while personal account info resets.
-        })),
+        set((state) => {
+          const snap = state.guestSnapshot;
+          if (snap) {
+            return {
+              profile: { ...guestProfile, ...(snap.profile || {}) },
+              addresses: snap.addresses || sampleAddresses,
+              selectedAddressId:
+                snap.selectedAddressId || sampleAddresses[0].id,
+              favorites: snap.favorites || [],
+              notificationsEnabled:
+                snap.notificationsEnabled !== undefined
+                  ? snap.notificationsEnabled
+                  : true,
+              supportTickets: snap.supportTickets || [],
+              guestSnapshot: null,
+              cloudSynced: false,
+              cloudSyncError: '',
+            };
+          }
+          return {
+            profile: { ...guestProfile },
+            guestSnapshot: null,
+            cloudSynced: false,
+            cloudSyncError: '',
+          };
+        }),
 
       selectAddress: (addressId) => {
         const exists = get().addresses.some((a) => a.id === addressId);
@@ -91,6 +182,31 @@ export const useUserStore = create(
           set({ selectedAddressId: addressId });
         }
       },
+
+      setAddresses: (addresses, selectedAddressId) =>
+        set((state) => ({
+          addresses: Array.isArray(addresses) ? addresses : state.addresses,
+          selectedAddressId:
+            selectedAddressId !== undefined
+              ? selectedAddressId
+              : state.selectedAddressId,
+        })),
+
+      setFavorites: (foodIds) =>
+        set({ favorites: Array.isArray(foodIds) ? foodIds : [] }),
+
+      setSupportTickets: (tickets) =>
+        set({
+          supportTickets: Array.isArray(tickets) ? tickets : [],
+        }),
+
+      addServerTicket: (ticket) =>
+        set((state) => ({
+          supportTickets: [
+            ticket,
+            ...state.supportTickets.filter((t) => t.id !== ticket.id),
+          ],
+        })),
 
       toggleFavorite: (foodId) =>
         set((state) => ({

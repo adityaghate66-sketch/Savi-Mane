@@ -1,0 +1,36 @@
+# Optional Docker alternative to `npm run db:start` (Homebrew/local Postgres).
+# Maps container port 5432 to host port 5433 so it never conflicts with an
+# existing Postgres on your Mac's port 5432.
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: savimane-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: savimane
+      POSTGRES_PASSWORD: savimane_local_dev
+      POSTGRES_DB: savimane
+    ports:
+      - "5433:5432"
+    volumes:
+      - savimane_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U savimane -d savimane -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: savimane-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  savimane_pgdata:

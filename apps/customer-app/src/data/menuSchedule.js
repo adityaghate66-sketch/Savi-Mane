@@ -1,125 +1,27 @@
 const {
-  FOOD_PREFERENCES,
-  CUISINES,
-  MEAL_TYPES,
-} = require('@savimane/constants');
-const {
-  getDayOffset,
-  getISODateKey,
-  getMealWindowLabel,
+  MEAL_ORDER,
+  MEAL_TITLES,
+  MEAL_ICONS,
+  buildDailyMenuFromItems,
+  buildDateTabs,
+  dietLabels,
+  cuisineLabels,
 } = require('@savimane/shared-utils');
 const { foodItems } = require('./foodItems');
 
-const MEAL_ORDER = [MEAL_TYPES.BREAKFAST, MEAL_TYPES.LUNCH, MEAL_TYPES.DINNER];
-
-const MEAL_TITLES = {
-  [MEAL_TYPES.BREAKFAST]: 'Breakfast',
-  [MEAL_TYPES.LUNCH]: 'Lunch',
-  [MEAL_TYPES.DINNER]: 'Dinner',
-};
-
-const MEAL_ICONS = {
-  [MEAL_TYPES.BREAKFAST]: 'sunny-outline',
-  [MEAL_TYPES.LUNCH]: 'partly-sunny-outline',
-  [MEAL_TYPES.DINNER]: 'moon-outline',
-};
-
-function getBadgeLabel(offset) {
-  if (offset === 0) return 'Today';
-  if (offset === 1) return 'Tomorrow';
-  return 'Upcoming';
-}
-
-function formatTabDate(date) {
-  return date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-}
-
-function formatWeekdayShort(date) {
-  return date.toLocaleDateString('en-IN', { weekday: 'short' });
-}
-
-function formatFullDate(date) {
-  return date.toLocaleDateString('en-IN', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-  });
-}
-
 /**
- * Generates the 3-meal menu for a specific day offset, cuisine and diet.
- * Each meal picks 2 dishes from its 7-dish pool using a sliding window,
- * so Today, Tomorrow and the next 3 Upcoming days all have varied menus
- * while NEVER mixing incompatible diet or cuisine items.
+ * Sample-mode daily menu builder. Uses the exact same pure menu engine as the
+ * Express API (`buildDailyMenuFromItems`), just fed with local sample items.
+ * (Backend mode calls Express instead — see src/services/menuService.js.)
  */
 function buildMenuForDay({ offset = 0, foodPreference, cuisine }) {
-  const date = getDayOffset(offset);
-  const badge = getBadgeLabel(offset);
-
-  const sections = MEAL_ORDER.map((mealType) => {
-    const pool = foodItems.filter(
-      (item) =>
-        item.isActive &&
-        item.diet === foodPreference &&
-        item.cuisine === cuisine &&
-        item.mealType === mealType
-    );
-
-    const startIndex =
-      pool.length > 0 ? (Math.max(0, offset) * 2) % pool.length : 0;
-    const selectedItems = pool.length
-      ? [
-          pool[startIndex],
-          pool[(startIndex + 1) % pool.length],
-        ]
-      : [];
-
-    return {
-      mealType,
-      title: MEAL_TITLES[mealType],
-      icon: MEAL_ICONS[mealType],
-      window: getMealWindowLabel(mealType),
-      items: selectedItems,
-    };
-  });
-
-  return {
-    id: `menu-${getISODateKey(date)}-${cuisine}-${foodPreference}`,
+  return buildDailyMenuFromItems({
+    allItems: foodItems,
     offset,
-    badge,
-    dateISO: getISODateKey(date),
-    tabTitle: offset <= 1 ? badge : formatWeekdayShort(date),
-    tabSubtitle: formatTabDate(date),
-    fullDateLabel: formatFullDate(date),
     foodPreference,
     cuisine,
-    sections,
-  };
+  });
 }
-
-function buildDateTabs(daysCount = 5) {
-  const tabs = [];
-  for (let offset = 0; offset < daysCount; offset += 1) {
-    const date = getDayOffset(offset);
-    tabs.push({
-      offset,
-      badge: getBadgeLabel(offset),
-      title: offset <= 1 ? getBadgeLabel(offset) : formatWeekdayShort(date),
-      subtitle: formatTabDate(date),
-    });
-  }
-  return tabs;
-}
-
-const dietLabels = {
-  [FOOD_PREFERENCES.VEG]: 'Veg',
-  [FOOD_PREFERENCES.NON_VEG]: 'Non-Veg',
-};
-
-const cuisineLabels = {
-  [CUISINES.NORTH_INDIAN]: 'North Indian',
-  [CUISINES.SOUTH_INDIAN]: 'South Indian',
-};
 
 module.exports = {
   MEAL_ORDER,

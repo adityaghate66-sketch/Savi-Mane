@@ -8,6 +8,12 @@ import LoginScreen from '../screens/LoginScreen';
 import OtpVerificationScreen from '../screens/OtpVerificationScreen';
 import FoodDetailScreen from '../screens/FoodDetailScreen';
 import PlanDetailScreen from '../screens/PlanDetailScreen';
+import SubscriptionsScreen from '../screens/SubscriptionsScreen';
+import OrdersScreen from '../screens/OrdersScreen';
+import OrderDetailScreen from '../screens/OrderDetailScreen';
+import PaymentsScreen from '../screens/PaymentsScreen';
+import NotificationsScreen from '../screens/NotificationsScreen';
+import AddressesScreen from '../screens/AddressesScreen';
 import EditProfileScreen from '../screens/EditProfileScreen';
 import SupportScreen from '../screens/SupportScreen';
 import linking from './linking';
@@ -60,6 +66,12 @@ export default function AppNavigator() {
           options={{ presentation: 'modal' }}
         />
         <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+        <Stack.Screen name="Subscriptions" component={SubscriptionsScreen} />
+        <Stack.Screen name="Orders" component={OrdersScreen} />
+        <Stack.Screen name="OrderDetail" component={OrderDetailScreen} />
+        <Stack.Screen name="Payments" component={PaymentsScreen} />
+        <Stack.Screen name="Notifications" component={NotificationsScreen} />
+        <Stack.Screen name="Addresses" component={AddressesScreen} />
         <Stack.Screen name="Support" component={SupportScreen} />
       </Stack.Navigator>
     </NavigationContainer>

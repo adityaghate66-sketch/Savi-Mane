@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { FOOD_PREFERENCES, CUISINES } from '@savimane/constants';
 import { usePreferenceStore } from '../store/usePreferenceStore';
 import { getCombinationLabel } from '../utils/menuFilters';
+import { syncPreferencesToServer } from '../services/accountSync';
 import DietBadge from './DietBadge';
 import { colors } from '../theme/colors';
 
@@ -23,6 +24,16 @@ export default function PreferenceSelector({ compact = false }) {
   const setCuisine = usePreferenceStore((state) => state.setCuisine);
 
   const combinationLabel = getCombinationLabel(foodPreference, cuisine);
+
+  const handleDietSelect = (value) => {
+    setFoodPreference(value);
+    syncPreferencesToServer();
+  };
+
+  const handleCuisineSelect = (value) => {
+    setCuisine(value);
+    syncPreferencesToServer();
+  };
 
   const diets = [
     {
@@ -97,7 +108,7 @@ export default function PreferenceSelector({ compact = false }) {
               accessibilityRole="button"
               accessibilityLabel={diet.label}
               accessibilityState={{ selected }}
-              onPress={() => setFoodPreference(diet.value)}
+              onPress={() => handleDietSelect(diet.value)}
               className={`flex-1 flex-row items-center justify-center rounded-2xl border-2 ${
                 compact ? 'py-3' : 'py-4'
               } ${
@@ -149,7 +160,7 @@ export default function PreferenceSelector({ compact = false }) {
               accessibilityRole="button"
               accessibilityLabel={item.label}
               accessibilityState={{ selected }}
-              onPress={() => setCuisine(item.value)}
+              onPress={() => handleCuisineSelect(item.value)}
               className={`flex-1 flex-row items-center justify-center rounded-2xl ${
                 compact ? 'py-2.5' : 'py-3'
               } ${
