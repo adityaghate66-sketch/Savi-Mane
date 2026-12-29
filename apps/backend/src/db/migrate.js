@@ -56,7 +56,11 @@ module.exports = { runMigrations };
 
 if (require.main === module) {
   const config = resolveConfig();
-  const dbPool = createPool(config);
+  // Prefer Neon's direct (unpooled) URL for DDL/migrations when provided.
+  const dbPool = createPool({
+    ...config,
+    databaseUrl: config.databaseUnpooledUrl,
+  });
   runMigrations(dbPool)
     .then((applied) => {
       console.log(

@@ -31,6 +31,9 @@
     "backend:setup": "npm run setup:db --workspace=apps/backend",
     "backend:migrate": "npm run migrate --workspace=apps/backend",
     "backend:seed": "npm run seed --workspace=apps/backend",
+    "backend:neon:start": "DOTENV_CONFIG_PATH=.env.local node -r dotenv/config apps/backend/src/server.js",
+    "backend:neon:migrate": "DOTENV_CONFIG_PATH=.env.local node -r dotenv/config apps/backend/src/db/migrate.js",
+    "backend:neon:seed": "DOTENV_CONFIG_PATH=.env.local node -r dotenv/config apps/backend/src/db/seed.js",
     "backend:test": "npm run test --workspace=apps/backend",
     "backend:test:integration": "npm run test:integration --workspace=apps/backend",
     "seed:identities": "node scripts/seed-local-identities.js",
@@ -46,5 +49,9 @@
   },
   "devDependencies": {
     "firebase-tools": "^16.0.1"
+  },
+  "dependencies": {
+    "@neon/config": "^1.20.1",
+    "@neon/env": "^2.2.2"
   }
 }

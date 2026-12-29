@@ -40,14 +40,19 @@ function resolveConfig(env = process.env) {
   }
 
   const supportTicketHourlyLimit = Number(env.SUPPORT_TICKET_HOURLY_LIMIT || 10);
+  const databaseUrl = env.DATABASE_URL || DEFAULT_LOCAL_DATABASE_URL;
+  const requiresSslFromUrl = /[?&]sslmode=(require|verify-ca|verify-full)(?:&|$)/i.test(
+    databaseUrl
+  );
 
   return {
     nodeEnv,
     isProduction: nodeEnv === 'production',
     port,
     host: env.HOST || '127.0.0.1',
-    databaseUrl: env.DATABASE_URL || DEFAULT_LOCAL_DATABASE_URL,
-    databaseSsl: env.DATABASE_SSL === 'true',
+    databaseUrl,
+    databaseUnpooledUrl: env.DATABASE_URL_UNPOOLED || databaseUrl,
+    databaseSsl: env.DATABASE_SSL === 'true' || requiresSslFromUrl,
     authMode,
     firebaseProjectId,
     authEmulatorHost,

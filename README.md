@@ -102,6 +102,18 @@ npm run db:start
 # ...or with Docker: docker compose up -d postgres
 ```
 
+#### Optional — use Neon PostgreSQL instead of local Postgres
+
+This repo is linked to Neon project `super-bar-62346050` (branch `production`, org `org-proud-term-56789377`). The Neon CLI (`npm i -g neon@latest`, `neon login`, `neon link --org-id org-proud-term-56789377 --project-id super-bar-62346050`) writes `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (direct) into the git-ignored root `.env.local`.
+
+```bash
+npm run backend:neon:migrate   # runs SQL migrations over DATABASE_URL_UNPOOLED
+npm run backend:neon:seed      # seeds 84 dishes + 12 plans
+npm run backend:neon:start     # Express API using pooled DATABASE_URL
+```
+
+These scripts load root `.env.local` only for that process, so the local stack in `apps/backend/.env` keeps working unchanged. SSL is enabled automatically when the connection URL contains `sslmode=require` (or set `DATABASE_SSL=true`).
+
 ### Terminal 1 — Firebase Auth Emulator (real OTP / Google / Email-Password logic, free, no SMS)
 
 ```bash
@@ -176,7 +188,8 @@ All `.env` files are git-ignored. Templates are committed.
 | File | Purpose | Key variables |
 | --- | --- | --- |
 | `apps/customer-app/.env` (from `.env.example`) | Firebase Web config + live/sample mode | `EXPO_PUBLIC_FIREBASE_*`, `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL`, `EXPO_PUBLIC_API_BASE_URL`, `EXPO_PUBLIC_SOCKET_URL` |
-| `apps/backend/.env` (from `.env.example`) | API, PostgreSQL, auth verification, integrations | `PORT`, `DATABASE_URL`, `DATABASE_SSL`, `FIREBASE_AUTH_MODE`, `FIREBASE_AUTH_EMULATOR_HOST`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_PATH`, `RAZORPAY_*`, `CLOUDINARY_*`, `REDIS_HOST`, `REDIS_PORT`, `CORS_ORIGINS`, `SUPPORT_TICKET_HOURLY_LIMIT` |
+| `apps/backend/.env` (from `.env.example`) | API, PostgreSQL, auth verification, integrations (local stack) | `PORT`, `DATABASE_URL`, `DATABASE_SSL`, `FIREBASE_AUTH_MODE`, `FIREBASE_AUTH_EMULATOR_HOST`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_PATH`, `RAZORPAY_*`, `CLOUDINARY_*`, `REDIS_HOST`, `REDIS_PORT`, `CORS_ORIGINS`, `SUPPORT_TICKET_HOURLY_LIMIT` |
+| `.env.local` (repo root, written by `neon init`) | Neon cloud PostgreSQL mode (`backend:neon:*` scripts) | `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `NEON_BRANCH`, `NEON_BRANCH_ID`, `NEON_FUNCTION_HOST_SUFFIX` |
 | `apps/admin-dashboard/.env.local` (from `.env.local.example`) | Admin API + Firebase Web config | `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_FIREBASE_*`, `NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL` |
 | `apps/delivery-app/.env` (from `.env.example`) | Delivery API + Firebase Web config | `EXPO_PUBLIC_API_BASE_URL`, `EXPO_PUBLIC_SOCKET_URL`, `EXPO_PUBLIC_FIREBASE_*`, `EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL` |
 

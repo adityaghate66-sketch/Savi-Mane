@@ -1,6 +1,7 @@
 node_modules/
 dist/
 build/
+.next/
 .expo/
 .env
 .env.*
@@ -22,3 +23,4 @@ preview/
 apps/customer-app/dist-preview/
 .data/
 *.tsbuildinfo
+.neon
